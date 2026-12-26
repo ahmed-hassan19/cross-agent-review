@@ -23,7 +23,7 @@ const stage = brief.includes('debate-review.final.v1') ? 'final' : brief.include
 const call = { stage, implementer: '${implementer}', effort: null, variant: null, ...${dials} };
 fs.appendFileSync(process.env.CALL_LOG, JSON.stringify(call) + '\\n');
 const rules = JSON.parse(fs.readFileSync(process.env.RULES_FILE, 'utf8'));
-if ((rules.rateLimitModels || []).includes(call.model)) { process.stderr.write('HTTP 429 Too Many Requests; retry-after 30s\\n'); process.exit(1); }
+if ((rules.rateLimitModels || []).some(limit => [call.model, stage + ' ' + call.model].includes(limit))) { process.stderr.write('HTTP 429 Too Many Requests; retry-after 30s\\n'); process.exit(1); }
 if ((rules.failStages || []).includes(stage)) { process.stderr.write('service outage\\n'); process.exit(1); }
 const text = '\`\`\`json\\n' + JSON.stringify(rules.payloads[stage]) + '\\n\`\`\`\\n';
 ${answer}`;
@@ -223,6 +223,34 @@ test('a judge at its usage limit never falls back to a reviewer whose dispute it
   const seated = review(native(challenger), []);
   assert.deepEqual([seated.status, seated.final], [0, ['p/m-debate']], 'better than losing two finished reviews');
   assert.match(seated.stderr, /the judge uses the same model as the debate reviewer.*reviewer diversity is reduced/);
+});
+
+test('a contested finding names whoever made the final call', () => {
+  const { repo, base } = candidate('repo');
+  const { 'review-final': _, ...withoutFinal } = FINAL_LANES;
+  const contested = { ...payloads.final, findings: [{ ...F1, status: 'contested', debate_note: 'Nothing checks b.' }] };
+  rules({ payloads: { ...payloads, final: contested } });
+  for (const [lanes, holder] of [[FINAL_LANES, 'judge'], [withoutFinal, 'main reviewer']]) {
+    configure(lanes);
+    const r = runCli('review', '--local', '--repo-dir', repo, '--base', base, '--out-dir', path.join(root, 'out'));
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.includes(`contested. The second reviewer disagreed; the ${holder} holds it, reasons below.`), r.stdout);
+  }
+});
+
+test('a reviewer chosen for one run is reported when it is the same model as the judge', () => {
+  const { repo, base } = candidate('repo');
+  configure({ ...FINAL_LANES, 'judge-again': { cli: 'codex', model: 'm-final', effort: 'low' } });
+  const warning = /the judge uses the same model as the (main|debate) reviewer/;
+  for (const [args, seat] of [[[], undefined], [['--main-lane', 'judge-again'], 'main'], [['--debate-lane', 'judge-again'], 'debate'], [['--final-lane', 'review-main'], 'main']]) {
+    const r = runCli('review', '--local', '--repo-dir', repo, '--base', base, '--out-dir', path.join(root, 'out'), ...args);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(warning.exec(r.stderr)?.[1], seat, args.join(' '));
+  }
+  rules({ rateLimitModels: ['final m-final'] });
+  const replaced = runCli('review', '--local', '--repo-dir', repo, '--base', base, '--out-dir', path.join(root, 'out'), '--main-lane', 'judge-again');
+  assert.equal(replaced.status, 0, replaced.stderr);
+  assert.doesNotMatch(replaced.stderr, warning, 'its backup is another model');
 });
 
 test('code resume --main-lane leaves the judge in place', () => {

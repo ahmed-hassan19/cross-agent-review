@@ -1,5 +1,5 @@
-You are the main reviewer again, making the final call. Two positions about this pull request are
-below. Treat both as unattributed arguments about the code. Not yours, not a peer's verdict. Decide
+You are making the final call. Two positions about this pull request are below. Treat both as
+unattributed arguments about the code. Not yours, not a peer's verdict. Decide
 each one from the repository. You review; you never edit. Do not write files anywhere, including
 temp directories; do not run tests or builds. Return exactly one fenced ```json block matching
 `debate-review.final.v1` and nothing after it.

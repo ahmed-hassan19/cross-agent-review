@@ -1137,14 +1137,12 @@ export async function runReview(rawOpts, { quiet = false } = {}) {
       runLog.stages.final = { shortCircuited: true, seconds: 0, doc: finalDoc };
       log(`final: skipped (${!finalDoc.findings.length ? 'no findings' : aloneBecause ? 'only one reviewer ran' : needsJudge(findings, debate) ? 'the judge is off, so the agent settles the disagreements' : 'the reviewers do not disagree'})`);
     } else {
+      const flat = who => ({ implementer: who.implementer, ...who.dials });
+      const seatOf = who => ['main', 'debate'].find(role => isSameReviewer(flat(runLog.stages[role].who), flat(who)));
       if (chains.final) {
         // A backup of the judge must not be one of the two reviewers it decides between, unless there is no other.
-        const flat = who => ({ implementer: who.implementer, ...who.dials });
-        const isSeated = who => ['main', 'debate'].find(role => isSameReviewer(flat(runLog.stages[role].who), flat(who)));
-        const free = chains.final.filter(who => who === namedJudge || !isSeated(who));
+        const free = chains.final.filter(who => who === namedJudge || !seatOf(who));
         chains.final = free.length ? free : chains.final.slice(0, 1);
-        const seat = isSeated(chains.final[0]);
-        if (seat && (fellBack || chains.final[0] !== namedJudge)) warn([`the judge uses the same model as the ${seat} reviewer; reviewer diversity is reduced`]);
       }
       const hasStandardsFinding = [...findings.findings, ...debate.new_findings].some(f => f.axis === 'standards');
       const finalRoundContext = buildRoundContext({ incrementalActive, priorRounds, carriedBlockerIds, role: 'final' });
@@ -1166,6 +1164,9 @@ export async function runReview(rawOpts, { quiet = false } = {}) {
         warn(finalizeFindings(doc, findings, debate));
         return doc;
       });
+      // Checked afterwards, because a judge at its usage limit may have handed over to a different model.
+      const seat = chains.final && seatOf(runLog.stages.final.who);
+      if (seat) warn([`the judge uses the same model as the ${seat} reviewer; reviewer diversity is reduced`]);
     }
     finalDoc.head = pr.head;
     save();
@@ -1178,7 +1179,7 @@ export async function runReview(rawOpts, { quiet = false } = {}) {
     for (const f of toPost) {
       const a = anchor(lineMap, f);
       if (!a) { unanchored.push(f); continue; }
-      let body = renderInline(f, gateSuggestion(a, f), { isSingle: Boolean(aloneBecause) });
+      let body = renderInline(f, gateSuggestion(a, f), { isSingle: Boolean(aloneBecause), isJudged: Boolean(chains.final) });
       if (a.snapped) body += `\n_(anchored to the nearest diff line; the finding named ${f.line_start}-${f.line_end})_\n`;
       comments.push({ ...a, id: f.id, body, claim: f.claim });
     }

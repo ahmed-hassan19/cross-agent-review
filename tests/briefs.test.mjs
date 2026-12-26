@@ -108,6 +108,7 @@ test('final prompt and its schema keep downgrade disputes agreed and reserve con
   assert.ok(schema.includes('An accepted severity downgrade changes severity; a rejected one keeps justified severity'));
   assert.ok(schema.includes('A wrong patch does not make a blocking defect non-blocking'));
   assert.ok(!brief.includes('If the challenge is wrong and you can show why, use `contested`'));
+  assert.doesNotMatch(brief, /main reviewer/, 'the judge reads this too');
   assert.ok(!brief.includes('Accept a valid `downgrade` by changing `severity`'));
   assert.ok(!schema.includes('both models stand behind it'));
   assert.ok(!schema.includes('"confidence":'));

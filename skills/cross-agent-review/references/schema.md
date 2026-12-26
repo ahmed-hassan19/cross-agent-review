@@ -78,7 +78,7 @@ reorder them or add a `##` heading above section 3.
   below `min_confidence` are dropped the same way the main findings are. Zero new findings is the
   expected outcome on most PRs.
 
-## 3. `debate-review.final.v1`, main reviewer (rebuttal pass) to script, then to the PR
+## 3. `debate-review.final.v1`, final call to script, then to the PR
 
 ```json
 {
@@ -113,7 +113,7 @@ reorder them or add a `##` heading above section 3.
   it in `debate_note`. The final schema has no confidence field; do not invent a numeric confidence update.
 - An accepted suggestion-only correction preserves justified severity and sets `"suggestion": null`
   when the original replacement is invalid. A wrong patch does not make a blocking defect non-blocking.
-- `D*` findings can only end as `agreed` or `withdrawn`. A `D*` the main reviewer rejects with evidence
+- `D*` findings can only end as `agreed` or `withdrawn`. A `D*` rejected with evidence
   is `withdrawn` with the objection in `debate_note`. It is never `contested`, so a rejected claim from
   the second model is never posted. A `D*` that duplicates an `F*` is `withdrawn` with `debate_note`
   `"duplicate of F<n>"`.
