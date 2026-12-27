@@ -29,7 +29,7 @@ export const CLI_REGISTRY = Object.freeze({
   native: Object.freeze({ key: 'native', binary: null, supports: ['provider', 'model', 'effort'] }),
 });
 
-const TOP_LEVEL_KEYS = new Set([
+export const TOP_LEVEL_KEYS = new Set([
   'version',
   'mode',
   'lead',
@@ -42,7 +42,7 @@ const TOP_LEVEL_KEYS = new Set([
   'options',
 ]);
 
-const OPTION_KEYS = new Set(['reviewContextIndex', 'planSessionReuse', 'incrementalCodeReview', 'webLookup', 'nativeReviewers']);
+export const OPTION_KEYS = new Set(['reviewContextIndex', 'planSessionReuse', 'incrementalCodeReview', 'webLookup', 'nativeReviewers']);
 
 /** Who reviews: the Lead alone, the Lead and the Challenger, or both and a judge for what they disagree on. */
 export const MODES = ['single', 'pair', 'judge'];
