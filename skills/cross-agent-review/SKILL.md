@@ -54,7 +54,7 @@ allowlists match. Do not assume a username, home directory, or skill installatio
 | `wait` returns `nativeRequests`, or the user asks to start the reviewers natively | [references/native.md](references/native.md) |
 | Scope, dirty artifacts, reviewer failure and recovery, hooks, hosts | [references/operations.md](references/operations.md) |
 | Lanes missing, hooks absent, or install problems | run `setup doctor`; direct the user to the installer or `settings` in their own terminal if configuration is needed |
-| The user wants one reviewer, two or a judge, other models or a backup | tell them to run `npx --yes cross-agent-review settings` in their own terminal |
+| The user wants one reviewer, two or a judge, other models or a backup | tell them to run `npx --yes cross-agent-review settings` in their own terminal. If they ask you to change it, follow the [instructions for the agent](https://github.com/ahmed-hassan19/cross-agent-review/blob/main/docs/configuration.md#for-agents) and edit only `config.json` |
 
 A hook reminder or denial names the workflow to follow; obey it rather than working around the gate.
 

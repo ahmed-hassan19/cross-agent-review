@@ -58,6 +58,23 @@ npx cross-agent-review settings
 Choose one reviewer to save quota, two so that each catches what the other misses (recommended), or two and a judge, a third
 model that settles their disagreements. One CLI is enough to start, but different model families catch more.
 
+Or let your agent do it. Change the names in this prompt to what you want:
+
+```text
+Set up Cross-Agent Review for me. Read
+https://github.com/ahmed-hassan19/cross-agent-review/blob/main/docs/configuration.md
+and write its settings file with two reviewers:
+
+- Lead: Codex, model gpt-6.3-astra, high effort
+- Challenger: Claude Code, model claude-opus-5-6, high effort
+- When Codex reaches its usage limit, use Claude Code with claude-fable-5-2 instead
+
+Keep the settings I already have, and show me the file before you save it.
+Then tell me which command to run.
+```
+
+[Configuration](docs/configuration.md) lists every setting, with examples.
+
 ## Try it
 
 In plan mode, inside a Git repo:
@@ -78,9 +95,10 @@ Include a regression test.
 
 ---
 
-[Setup and removal](docs/setup.md) · [Choosing reviewers](docs/configuration.md) · [Hooks and recovery](skills/cross-agent-review/references/operations.md) · [Contribute](https://github.com/ahmed-hassan19/cross-agent-review/blob/main/CONTRIBUTING.md) · [MIT](LICENSE)
+[Setup and removal](docs/setup.md) · [Configuration](docs/configuration.md) · [Hooks and recovery](skills/cross-agent-review/references/operations.md) · [Contribute](https://github.com/ahmed-hassan19/cross-agent-review/blob/main/CONTRIBUTING.md) · [MIT](LICENSE)
 
-## Credits and licenses
+<details>
+<summary>Credits and licenses</summary>
 
 Cross-Agent Review is under the [MIT license](LICENSE) and builds on other people’s work.
 
@@ -110,3 +128,5 @@ Artwork:
 
 Claude Code, Codex, OpenCode and the other products named here belong to their owners. Their names and logos only show which
 agents this project works with. It is an independent project that none of those companies makes or endorses.
+
+</details>

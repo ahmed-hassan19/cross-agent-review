@@ -7,7 +7,7 @@ answers, checks for changed files and issues the receipt. Verdicts, rounds, fini
 
 ## When it is used
 
-Only the user's config turns it on. Never edit that config yourself.
+Only the user's config turns it on. Never turn it on yourself; change that config only when the user asks you to.
 
 - `options.nativeReviewers: true`: every plan and local code review inside T3 Code or Orca. Elsewhere add `--native` to
   `plan review`, `plan judge` or `code review`, and only when the user asks for it.
