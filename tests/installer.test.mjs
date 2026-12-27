@@ -543,6 +543,33 @@ test('native prompt UI supports select, multiselect, text validation, confirm, a
   assert.equal(ui.isCancel(await ui.select({ message: 'Abort', options: [{ value: 'a', label: 'A' }] })), true);
 });
 
+test('a word that is not an answer never counts as yes, with single keys or whole lines', async () => {
+  const { createPrompt } = await import('../skills/cross-agent-review/scripts/lib/prompt.mjs');
+  const keys = ['enter', 'c', 'd'];
+  const answer = async (queue, asKeys) => {
+    const next = () => queue.shift() ?? assert.fail('waits for another answer');
+    const ui = createPrompt({ write: () => {}, tty: false, ...(asKeys ? { press: next } : { read: async () => next() }) });
+    const key = await ui.key({ message: 'Install?', keys });
+    return ui.isCancel(key) ? 'cancelled' : key;
+  };
+  for (const [typed, expected] of [['no', 'cancelled'], ['N', 'cancelled'], ['q', 'cancelled'], ['y', 'enter'], ['Yes', 'enter'], ['', 'enter'], ['d', 'd']]) {
+    assert.equal(await answer([...typed, 'enter'], true), expected, `keys: ${typed}`);
+    assert.equal(await answer([`${typed}\n`], false), expected, `line: ${typed}`);
+  }
+  // With words that contain a key, start with y, or are no letters at all.
+  for (const typed of ['enter', 'exit', 'why', 'bye', 'hold', 'install', 'yuck', ' ', '\u{1F44E}']) {
+    assert.equal(await answer([...typed, 'enter', 'q'], true), 'cancelled', `keys: ${typed}, and its Enter is no answer`);
+    assert.equal(await answer([...typed, 'enter', 'enter'], true), 'enter', `keys: ${typed}, and the next Enter is one again`);
+    if (typed.trim()) assert.equal(await answer([`${typed}\n`, 'q\n'], false), 'cancelled', `line: ${typed}`);
+  }
+  const slowly = ['n', 'o', 'enter'];
+  assert.equal(await answer(slowly, true), 'cancelled');
+  assert.deepEqual(slowly, [], 'the whole answer is read, so the rest of it never reaches the shell');
+  assert.equal(await answer([...'exit', 'left', 'enter', 'q'], true), 'cancelled', 'an arrow does not end the word');
+  assert.equal(await answer(['down', 'enter'], true), 'enter', 'an arrow alone is not a word');
+  assert.equal(await answer([...'why', 'cancel'], true), 'cancelled', 'Ctrl-C works inside a word');
+});
+
 test('the installer offers to let the agent start reviewers only when an app that can is installed', async () => {
   let asked = [];
   const answering = isNative => wizard(['c', 'enter'], { multiselect: async () => ['claude'], confirm: async ({ message }) => { asked.push(message); return isNative; } });
@@ -627,4 +654,13 @@ test('in a terminal, single keys go from the question to the settings screen and
   assert.deepEqual(json(config).lead, { cli: 'codex' }, 'leaving the screen the second time kept the first choice');
   assert.equal(fs.existsSync(hooks), false);
   assert.match(output.slice(output.indexOf('exit 0')), /(?<![-\w])echo\b/);
+});
+
+test('typing no at the install question installs nothing', { skip: !scriptTool && 'needs the script command' }, async () => {
+  const output = await inTerminal(`"${process.execPath}" "${path.resolve('bin/cross-agent-review.mjs')}"; echo "exit $?"`, [
+    ['default 2, q to cancel', '\n'], ['q quit', 'no\r'],
+  ]);
+  assert.match(output, /Cancelled\. No settings changed\./);
+  assert.equal(fs.existsSync(config), false);
+  assert.equal(fs.existsSync(path.join(home, '.agents')), false);
 });
