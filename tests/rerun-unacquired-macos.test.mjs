@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 
 import {
   evaluateAttempt,
   hasNewerMatchingRun,
   hasUnacquiredAnnotation,
+  isMacosJobName,
   isUnacquiredMacosJob,
+  MAX_ATTEMPTS,
   runWorkflow,
 } from '../scripts/rerun-unacquired-macos.mjs';
 
@@ -69,10 +72,11 @@ test('evaluateAttempt reruns when only macOS job was unacquired and skips real f
     attempt: 1, conclusion: 'failure', jobs: [makeJob(), passedJob], annotationsByJobId: new Map([[JOB_ID, [{ message: UNACQUIRED_MESSAGE }]]]), ...overrides,
   });
   assert.deepEqual(evaluate(), { shouldRerun: true, reason: 'all_failures_unacquired_macos', candidateJobIds: [JOB_ID] });
+  assert.equal(evaluate({ attempt: 9 }).shouldRerun, true);
   for (const [reason, overrides] of [
     ['non_unacquired_or_non_macos_failure', { jobs: [makeJob(), { ...passedJob, conclusion: 'failure' }] }],
     ['missing_unacquired_annotation', { conclusion: 'cancelled', annotationsByJobId: new Map([[JOB_ID, [{ message: 'The run was canceled by @user.' }]]]) }],
-    ['attempt_limit_reached', { attempt: 3 }],
+    ['attempt_limit_reached', { attempt: 10 }],
   ]) assert.deepEqual(evaluate(overrides), { shouldRerun: false, reason, candidateJobIds: [] });
 });
 
@@ -111,4 +115,11 @@ test('runWorkflow falls back to single-job rerun when cancelled run rejects reru
 test('runWorkflow rejects cross-origin Link headers and an invalid repository', async () => {
   await assert.rejects(workflow({ answers: { [`GET ${JOBS}`]: [200, { jobs: [] }, { link: '<https://evil.example/jobs?page=2>; rel="next"' }] } }), /Refusing cross-origin pagination link/);
   await assert.rejects(workflow({ env: { GITHUB_REPOSITORY: '../bad' } }), /Invalid GITHUB_REPOSITORY/);
+});
+
+test('the workflows agree with the script: its attempt limit, and the workflow and job it reruns', () => {
+  const [rerun, macos] = ['rerun-unacquired-macos', 'macos'].map(name => fs.readFileSync(`.github/workflows/${name}.yml`, 'utf8'));
+  assert.equal(Number(rerun.match(/run_attempt < (\d+)/)[1]), MAX_ATTEMPTS);
+  assert.equal(rerun.match(/workflows: \["(.+)"\]/)[1], macos.match(/^name: (.+)$/m)[1]);
+  assert.equal(isMacosJobName(macos.match(/^    name: (.+)$/m)[1]), true);
 });

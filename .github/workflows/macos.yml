@@ -1,0 +1,30 @@
+# GitHub often has no macOS machine free, and cancels a job that waited 15 minutes for one:
+# https://github.com/actions/runner-images/issues/15291
+# So macOS is tested after a merge, where it cannot hold up a pull request. rerun-unacquired-macos.yml tries again.
+name: macos
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (macos-15, 22)
+    timeout-minutes: 20
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm test
