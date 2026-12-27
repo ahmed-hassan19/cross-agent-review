@@ -169,8 +169,9 @@ test('the proposal keeps what is there and only fills what the mode misses', asy
   assert.deepEqual(chosen, { ...nativeCfg, judge: { cli: 'agy' } });
 });
 
-test('one key installs for every agent found, and details lists the files and asks again', async () => {
-  fs.mkdirSync(path.join(home, '.cursor'));
+test('one key installs for every agent whose program is found, and details lists the files and asks again', async () => {
+  addClis({ 'cursor-agent': '#!/bin/sh\nexit 99\n' });
+  fs.mkdirSync(path.join(home, '.config/opencode'), { recursive: true });
   const keys = ['d', 'enter'];
   let before;
   const ui = wizard(keys, { key: async () => { before = fs.existsSync(target); return keys.shift(); } }), { notes } = ui;
@@ -179,7 +180,7 @@ test('one key installs for every agent found, and details lists the files and as
   assert.equal(before, false, 'nothing is written before Enter');
   assert.match(notes.Details, /Lead reviewer\n[\s\S]*~\/\.claude\/settings\.json\n[\s\S]*~\/\.cursor\/hooks\.json/);
   assert.match(notes.Next, /^Installed for Claude Code, Codex, and Cursor\.\nRestart Claude Code, Codex, and Cursor to load it\.$/m);
-  assert.match(notes.Next, /Try it: in Claude Code or Codex, enter plan mode/);
+  assert.match(notes.Next, /Try it: enter plan mode in a Git project[^]*by itself in Claude Code or Codex\./);
   assert.match(notes.Next, /Cursor: ask for each review; hooks gate Git only\./);
   for (const command of ['check', 'settings', 'off']) assert.match(notes.Next, new RegExp(`^npx --yes cross-agent-review ${command} `, 'm'));
   assert.deepEqual(json(config).lead, { cli: 'claude' });
@@ -444,7 +445,7 @@ for (const host of ['claude', 'codex', 'cursor', 'opencode', 'agy']) test(`${hos
   assert.match(next, /^Installed for (Claude Code|Codex|Cursor|OpenCode|Antigravity)\.\nRestart \1 to load it\.$/m);
   if (host === 'codex') assert.match(next, /In Codex, run \/hooks and trust the cross-agent-review hooks/, 'the stub codex has no app-server, so trust falls back');
   if (host === 'cursor') assert.match(next, /Cursor: ask for each review; hooks gate Git only\./);
-  else assert.match(next, /enter plan mode in a Git project and describe a task\. The review runs by itself/);
+  else assert.match(next, /enter plan mode in a Git project and describe a task\. The review runs\s+by itself in /);
   const hostHome = host === 'opencode' ? path.join(home, '.config/opencode') : path.join(home, host === 'agy' ? '.agents' : `.${host}`);
   const installed = path.join(hostHome, 'skills/cross-agent-review/scripts/debate.mjs');
   const result = spawnSync(process.execPath, [installed, 'setup', 'doctor', '--agent', host, '--cwd', home], { encoding: 'utf8' });
@@ -486,7 +487,7 @@ test('the OpenCode wizard promises automatic reviews on 2.x builds with session 
     assert.equal(await install(ui, home), 0);
     assert.match(notes[''], /Your agents {3}OpenCode\n/);
     assert.equal(/OpenCode: ask for each review; hooks gate Git only\. Plan and code gates need OpenCode 2\.2\.1 or later\./.test(notes.Next), gitGateOnly, version);
-    assert.equal(/in OpenCode, enter plan mode/.test(notes.Next), !gitGateOnly, version);
+    assert.equal(/by itself in OpenCode\./.test(notes.Next), !gitGateOnly, version);
   }
 });
 
@@ -496,7 +497,7 @@ test('fresh-home Codex install copies config.toml into a new backup root before 
   assert.equal(await install(ui, home), 0);
   assert.match(ui.notes.Details, /Codex is told to trust the hooks added here, and only those/);
   assert.ok(infos.includes('Trusting Codex hooks…'));
-  const root = infos.find(message => message.startsWith('Backups: ')).slice('Backups: '.length);
+  const root = infos.find(message => message.startsWith('Backups: ')).slice('Backups: '.length).replace(/^~/, home);
   const backup = path.join(root, 'config.toml.pre-trust');
   assert.equal(read(backup), read(toml));
   assert.deepEqual(json(path.join(root, 'manifest.json')), [{ file: toml, backup }]);
@@ -628,7 +629,7 @@ test('the settings screen opens in a terminal, saves, and gives the terminal bac
   const entry = path.resolve('skills/cross-agent-review/scripts/debate.mjs');
   const [down, right, footer] = ['\x1b[B', '\x1b[C', 'q quit'];
   const output = await inTerminal(`"${process.execPath}" "${entry}" settings; echo "exit $?"; ${sttyTool} -a`, [
-    [footer, down], [footer, down], [footer, '\r'], ['Lead model (Enter keeps', 'opus\n'], [footer, down], [footer, right + right], [footer, 's'],
+    [footer, down], [footer, down], [footer, down], [footer, '\r'], ['Lead model (Enter keeps', 'opus\n'], [footer, down], [footer, right + right], [footer, 's'],
   ]);
   assert.match(output, /Saved to .*config\.json\r?\nexit 0/);
   assert.deepEqual(json(config).lead, { cli: 'claude', model: 'opus', effort: 'medium' });
@@ -636,31 +637,97 @@ test('the settings screen opens in a terminal, saves, and gives the terminal bac
   const modes = output.slice(output.indexOf('exit 0'));
   for (const mode of ['icanon', 'echo', 'isig']) assert.match(modes, new RegExp(`(?<![-\\w])${mode}\\b`), `${mode} must be back on`);
   // Ctrl-C arrives as a key while the screen is open, and must not leave the terminal silent either.
-  const cancelled = await inTerminal(`"${process.execPath}" "${entry}" settings; echo "exit $?"; ${sttyTool} -a`, [[footer, down], [footer, right], [footer, '\x03']]);
+  const cancelled = await inTerminal(`"${process.execPath}" "${entry}" settings; echo "exit $?"; ${sttyTool} -a`, [[footer, down], [footer, ' '], [footer, '\x03']]);
   assert.match(cancelled, /No settings changed\.\r?\nexit 0/);
   assert.match(cancelled.slice(cancelled.indexOf('exit 0')), /(?<![-\w])echo\b/);
   assert.equal(json(config).lead.cli, 'claude');
 });
 
-test('in a terminal, single keys go from the question to the settings screen and back, and Enter installs', { skip: !scriptTool && 'needs the script command' }, async () => {
-  const [question, agents, screen] = ['q quit', 'or q to cancel', 'q cancel'];
-  const output = await inTerminal(`"${process.execPath}" "${path.resolve('bin/cross-agent-review.mjs')}"; echo "exit $?"; ${sttyTool} -a`, [
-    ['default 2, q to cancel', '\n'], [question, 'c'], [agents, '1\n'], [screen, '\x1b[B'], [screen, '\x1b[C'], [screen, 's'],
-    [question, 'c'], [agents, '\n'], [screen, 'q'],
-    [question, '\r'],
-  ]);
-  assert.match(output, /Your agents {3}Claude Code\r?\n +Lead {10}Codex, its default model/);
+const [DOWN, RIGHT, TAB] = ['\x1b[B', '\x1b[C', '\t'];
+/** Start the installer in a real terminal. Each step waits until the screen, or `cue`, was drawn again. */
+const onScreen = steps => inTerminal(`"${process.execPath}" "${path.resolve('bin/cross-agent-review.mjs')}"; echo "exit $?"; ${sttyTool} -a`,
+  steps.map(step => (Array.isArray(step) ? step : ['q cancel', step])));
+const needsTerminal = { skip: !scriptTool && 'needs the script command' };
+
+test('in a terminal, one screen chooses agents and reviewers, and its button installs', needsTerminal, async () => {
+  const output = await onScreen([DOWN, ' ', DOWN, DOWN, DOWN, DOWN, DOWN, RIGHT, TAB, '\r']);
   assert.match(output, /Installed for Claude Code\.[\s\S]*exit 0/);
-  assert.deepEqual(json(config).lead, { cli: 'codex' }, 'leaving the screen the second time kept the first choice');
-  assert.equal(fs.existsSync(hooks), false);
+  assert.deepEqual([json(config).lead, json(config).challenger], [{ cli: 'codex' }, { cli: 'codex' }]);
+  assert.equal(fs.existsSync(hooks), false, 'Codex was unticked, so it only reviews');
   assert.match(output.slice(output.indexOf('exit 0')), /(?<![-\w])echo\b/);
 });
 
-test('typing no at the install question installs nothing', { skip: !scriptTool && 'needs the script command' }, async () => {
-  const output = await inTerminal(`"${process.execPath}" "${path.resolve('bin/cross-agent-review.mjs')}"; echo "exit $?"`, [
-    ['default 2, q to cancel', '\n'], ['q quit', 'no\r'],
-  ]);
+test('Enter on an agent goes to the button, and cancelling there installs nothing', needsTerminal, async () => {
+  const output = await onScreen(['\r', RIGHT, RIGHT, '\r']);
   assert.match(output, /Cancelled\. No settings changed\./);
-  assert.equal(fs.existsSync(config), false);
-  assert.equal(fs.existsSync(path.join(home, '.agents')), false);
+  assert.deepEqual([config, path.join(home, '.agents'), settings].filter(file => fs.existsSync(file)), []);
+});
+
+test('the details button lists the files and comes back, and opening the models keeps the choices', needsTerminal, async () => {
+  const output = await onScreen([' ', TAB, RIGHT, '\r', ['Enter goes back', '\r'], '\x1b[A', '\r', ['Backup at usage limit', TAB], '\r']);
+  assert.match(output, /Files to install or update:[\s\S]*~\/\.codex\/hooks\.json/);
+  assert.match(output, /Asking your reviewer CLIs which models they have/);
+  assert.match(output, /Installed for Codex\./);
+  assert.equal(fs.existsSync(settings), false, 'Claude Code stayed unticked');
+});
+
+test('cancelling on the details page leaves the installer', needsTerminal, async () => {
+  const output = await onScreen([TAB, RIGHT, '\r', ['Enter goes back', 'q']]);
+  assert.match(output, /Cancelled\. No settings changed\./);
+  assert.equal(fs.existsSync(target), false);
+});
+
+test('an update starts on the button that keeps everything, and an agent whose files cannot be changed is named', needsTerminal, async () => {
+  applyInstall(plan({ hosts: ['claude'] }));
+  const saved = read(config);
+  const output = await onScreen(['\r']);
+  assert.match(output, /› Keep my settings and update/);
+  assert.match(output, /Installed for Claude Code\./);
+  assert.equal(read(config), saved);
+  write(toml, 'sandbox_workspace_write = { writable_roots = ["/work"] }\n');
+  const refused = await onScreen([TAB, DOWN, ' ', TAB, '\r', ['Cannot preserve this inline', '\x03']]);
+  assert.match(refused, /Codex: Cannot preserve this inline/);
+  assert.match(refused, /Cancelled\. No settings changed\./);
+  assert.equal(fs.existsSync(hooks), false);
+});
+
+test('moving from cross-debate keeps a judge that repeats a reviewer, and says which of two settings files counts', needsTerminal, async () => {
+  const old = path.join(home, '.agents/skills/cross-debate'), legacyConfig = path.join(home, '.config/cross-debate/config.json');
+  write(path.join(old, 'SKILL.md'), 'name: cross-debate\n');
+  write(path.join(old, 'scripts/debate.mjs'), '');
+  write(path.join(old, 'scripts/lib/common.mjs'), "'debate.run.v1'");
+  const saved = { version: nativeCfg.version, lead: { cli: 'claude' }, challenger: { cli: 'codex' }, judge: { cli: 'claude' } };
+  write(config, JSON.stringify(saved));
+  write(legacyConfig, JSON.stringify(nativeCfg));
+  const output = await onScreen(['\r']);
+  const words = output.replace(/\x1b\[[\d;]*[A-Za-z]/g, '').replace(/\s+/g, ' ');
+  assert.match(words, /This moves cross-debate to its new name/);
+  assert.match(words, /Reviewers come from ~\/\.config\/cross-agent-review\/config\.json\. The older ~\/\.config\/cross-debate\/config\.json is not used\./);
+  assert.match(output, /exit 0/);
+  assert.deepEqual([json(config), fs.existsSync(target), fs.existsSync(old)], [saved, true, false]);
+});
+
+test('typing no on the update button changes nothing', needsTerminal, async () => {
+  applyInstall(plan({ hosts: ['claude'] }));
+  write(settings, read(settings).replace(' Stop', ' OldStop'));
+  const before = [read(config), read(settings)];
+  const output = await onScreen(['no\r']);
+  assert.match(output, /› Keep my settings and update[^]*Cancelled\. No settings changed\./);
+  assert.deepEqual([read(config), read(settings)], before);
+});
+
+test('the screen says how to fix a reviewer named under lanes, and when pull requests cannot be reviewed', needsTerminal, async () => {
+  write(config, JSON.stringify({ ...nativeCfg, lanes: { 'plan-main-claude': { cli: 'agy' } } }));
+  assert.match(await onScreen([TAB, '\r', ['To change plan-main-claude, edit', '\x03']]), /agy is not on PATH/);
+  const native = provider => ({ cli: 'native', provider, model: 'm' });
+  write(config, JSON.stringify({ version: nativeCfg.version, lead: native('claude'), challenger: native('codex') }));
+  assert.match(await onScreen([TAB, '\r']), /Next[^]*GitHub PR reviews will not run: review-main, review-debate/);
+});
+
+test('a kept reviewer whose program is gone is marked, and stops the installation', needsTerminal, async () => {
+  write(config, JSON.stringify(nativeCfg));
+  removeClis('codex');
+  const output = await onScreen([TAB, '\r', ['codex is not on PATH', 'q']]);
+  assert.match(output, /Codex.*program not found/);
+  assert.equal(fs.existsSync(target), false);
 });

@@ -12,12 +12,14 @@ npx --yes cross-agent-review settings
 
 One screen shows [how many reviewers](configuration.md#one-reviewer-or-a-judge) check your work, their models and
 effort, the backup used when a reviewer hits its usage limit, whether reviewers may check facts online, and whether the
-current project is reviewed. Choose with the up and down arrows, change with left and right, press Enter to type a model
-name, and save with `s`. Settings the screen does not offer, such as separate reviewers per agent, stay as they are in
-`~/.config/cross-agent-review/config.json`; the screen says where they apply. In a terminal that cannot show it, the same
+current project is reviewed. Move with the up and down arrows. Space or Enter chooses the number of reviewers, left and
+right change the other settings, and Enter on a model lets you type its name. To save, choose **Save** at the bottom (Tab
+takes you there) or press `s`. Settings the screen does not offer, such as separate reviewers per agent, stay as they are
+in `~/.config/cross-agent-review/config.json`; the screen says where they apply. In a terminal that cannot show it, the same
 command asks questions instead.
 
-Rerun `npx --yes cross-agent-review` to update; Enter keeps your current reviewers. Use `--version` to see both the installer and installed skill versions.
+Rerun `npx --yes cross-agent-review` to update. It starts on **Keep my settings and update**, so Enter is enough. To add an
+agent, tick it there first. Use `--version` to see both the installer and installed skill versions.
 
 ```sh
 npx --yes cross-agent-review off            # no automatic reviews in this project

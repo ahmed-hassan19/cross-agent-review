@@ -40,8 +40,8 @@ You need Node.js 22+, Git and at least one signed-in reviewer CLI: `claude`, `co
 npx cross-agent-review
 ```
 
-The installer finds your agents, asks how many reviewers you want, suggests which ones and asks before changing anything.
-Restart your agent when it’s done.
+One screen shows the agents it found and suggests reviewers. Change what you like, then choose **Install**; nothing is
+changed before that. Restart your agent when it’s done.
 
 > [!IMPORTANT]
 > Reviews run automatically in every Git project and use your model plans’ quota. Run `npx cross-agent-review off` in a
@@ -53,7 +53,7 @@ Restart your agent when it’s done.
 npx cross-agent-review settings
 ```
 
-<img src="docs/assets/settings.svg" width="720" alt="The settings screen in the terminal. Who reviews: two reviewers. Lead: Claude Code. Challenger: Codex. Each has a model and effort. Below: backup at usage limit, check facts online, and reviews on or off for this project.">
+<img src="docs/assets/settings.svg" width="720" alt="The settings screen in the terminal. How many reviewers should check your work: one, two (chosen, recommended), or two and a judge. Lead: Claude Code. Challenger: Codex. Each has a model and effort. Below: backup at usage limit, check facts online, reviews on or off for this project, and buttons to save or quit.">
 
 Choose one reviewer to save quota, two so that each catches what the other misses (recommended), or two and a judge, a third
 model that settles their disagreements. One CLI is enough to start, but different model families catch more.

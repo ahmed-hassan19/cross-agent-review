@@ -90,7 +90,8 @@ export const ROLES = [
   },
 ];
 
-const MODE_OPTIONS = [
+export const MODE_QUESTION = 'How many reviewers should check your work?';
+export const MODE_OPTIONS = [
   { value: 'single', label: 'One reviewer', hint: 'uses the least quota' },
   { value: 'pair', label: 'Two reviewers', hint: 'recommended, each catches what the other misses' },
   { value: 'judge', label: 'Two reviewers and a judge', hint: 'a third model settles disagreements' },
@@ -123,10 +124,12 @@ export function hostHomes(env = process.env) {
   };
 }
 const HOST_BINARIES = { claude: 'claude', codex: 'codex', cursor: 'cursor-agent', opencode: 'opencode', agy: 'agy' };
+/** Agents whose program is on this computer. A settings folder alone can be left over from one that is gone. */
+export const hostsWithProgram = () => AGENTS.filter(host => onPath(HOST_BINARIES[host]));
 /** Agents this computer has: a settings folder or the program. */
 export function installedHosts() {
-  const homes = hostHomes();
-  return AGENTS.filter(host => fs.existsSync(homes[host]) || onPath(HOST_BINARIES[host]));
+  const homes = hostHomes(), found = hostsWithProgram();
+  return AGENTS.filter(host => found.includes(host) || fs.existsSync(homes[host]));
 }
 /** Where a host finds the skill. Antigravity reads the shared ~/.agents/skills itself, so a link would list it twice. */
 export function hostSkillDir(host) {
@@ -240,7 +243,7 @@ const asker = ui => async (type, options) => {
   return answer;
 };
 
-export const chooseMode = (ui, current) => asker(ui)('select', { message: 'How many reviewers should check your work?', options: MODE_OPTIONS, initialValue: modeOf(current) });
+export const chooseMode = (ui, current) => asker(ui)('select', { message: MODE_QUESTION, options: MODE_OPTIONS, initialValue: modeOf(current) });
 
 /** Ask for one reviewer. `taken` are the reviewers whose model it must not repeat. */
 async function askReviewer(ask, { role, name, available, catalogs, initial, known, base, taken = [] }) {
