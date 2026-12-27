@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import {
   CLI, SEATS, OPTIONAL_CODE_FINAL_LANE,
   onPath, reviewerInstalled, planLaneNames, usage, parseArgs, debateHome, probeWritable,
-  loadLaneConfig, skillVersion, repositoryScope, opencodeMajor, opencodeVersion, opencodeHasSessionHooks, OPENCODE_SESSION_HOOKS_MIN, readSettings,
+  loadLaneConfig, skillVersion, repositoryScope, opencodeMajor, opencodeVersion, opencodeHasSessionHooks, OPENCODE_SESSION_HOOKS_MIN, readSettings, childEnv,
 } from './lib/common.mjs';
 import {
   CONFIG_VERSION, REVIEWER_CLIS, CLAUDE_EFFORT, ROLE_LANES, isSameReviewer, modeOf, rolesOf, withMode,
@@ -17,6 +17,7 @@ import {
 import { resolveReviewOverride, resolveFallbackChain, diagnostic } from './lib/recovery.mjs';
 import { APPS, installedApps, pushToolMatcher } from './lib/apps.mjs';
 import { agyEfforts, discoverModelCatalog, modelMenu } from './lib/model-catalog.mjs';
+import { cliDefaults, fromSaved, hasOwnDials } from './lib/cli-defaults.mjs';
 import { codexHookStatus } from './lib/codex-hooks.mjs';
 import { agyWorkspaceLaunchers } from './lib/reviewers/agy.mjs';
 import { judgeReadiness } from './lib/plan-judge.mjs';
@@ -130,6 +131,14 @@ export function installedHosts() {
 /** Where a host finds the skill. Antigravity reads the shared ~/.agents/skills itself, so a link would list it twice. */
 export function hostSkillDir(host) {
   return path.join(['agy', 'other'].includes(host) ? path.join(os.homedir(), '.agents') : hostHomes()[host], 'skills', 'cross-agent-review');
+}
+/** Agents with our hooks, in this version or under the old name. */
+export function hookedHosts(cli = CLI) {
+  return AGENTS.filter(host => {
+    let text;
+    try { text = fs.readFileSync(hookEntries(host, cli).file, 'utf8'); } catch { return false; }
+    return text.replaceAll('\\"', '"').includes(marker(host));
+  });
 }
 const claudeHome = () => hostHomes().claude;
 const codexHome = () => hostHomes().codex;
@@ -847,8 +856,11 @@ async function codexTrustRow(file) {
 export async function doctorCommand(flags) {
   if (flags.agent !== undefined && !SEATS.includes(flags.agent)) throw usage(`--agent must be one of ${SEATS.join('|')}`);
   const found = installedHosts();
+  const hooked = hookedHosts(invokedCli());
+  // An agent with the skill but no hooks is worth a warning. One that has neither was left out on purpose.
+  const chosen = found.filter(host => hooked.includes(host) || (host !== 'agy' && fs.existsSync(hostSkillDir(host))));
   // Without an agent that has hooks, the reviewers are still checked, as any other agent would use them.
-  const seats = flags.agent ? [flags.agent] : found.length ? found : ['other'];
+  const seats = flags.agent ? [flags.agent] : chosen.length ? chosen : found.length ? found : ['other'];
   const cwd = path.resolve(flags.cwd || process.cwd());
   const rows = [];
   const add = (level, what, detail) => rows.push({ level, what, detail });
@@ -869,10 +881,19 @@ export async function doctorCommand(flags) {
   add(available.length ? 'ok' : isReady ? 'warn' : 'fail', 'reviewer CLIs', available.join(', ') || `none on PATH${isReady ? '; your agent starts every reviewer itself' : ''}`);
   const scope = repositoryScope(cwd);
   add(scope.warnings.length ? 'warn' : 'ok', 'automatic reviews', !scope.identity ? 'off: not a Git repository' : scope.warnings.length ? scope.warnings.join('; ') : scope.enabled ? `on: ${scope.configured === null ? 'Git default' : 'explicitly enabled'}${scope.effective ? '' : ' (session off)'}${scope.effective && !scope.gitGate ? ' (git gate off)' : ''}` : 'off: explicit project opt-out');
-  const formatBinding = (entry) => (entry
-    ? `${entry.implementer}${entry.provider ? ` ${entry.provider}` : ''} ${entry.model || '(CLI default model)'}${entry.effort ? ` effort=${entry.effort}` : ''}${entry.variant ? ` variant=${entry.variant}` : ''}`
-    : '');
-  for (const check of optionalChecks) add(check.ok ? 'ok' : 'warn', `optional lane ${check.lane}`, check.ok ? `${formatBinding(check.entry)} (sign-in/provider unverified)` : check.error);
+  const entries = [...checks, ...optionalChecks, ...fallbackChecks].map(check => check.entry).filter(Boolean);
+  const saved = Object.fromEntries(await Promise.all(['claude', 'codex', 'agy'].filter(cli => onPath(cli) && entries.some(entry => entry.implementer === cli && !hasOwnDials(cli, entry)))
+    .map(async cli => [cli, await cliDefaults(cli, { env: childEnv() })])));
+  const formatBinding = (entry) => {
+    if (!entry) return '';
+    const { model, effort } = fromSaved(entry.implementer, entry, saved[entry.implementer] ?? {});
+    return `${entry.implementer}${entry.provider ? ` ${entry.provider}` : ''} ${entry.model || `(CLI default model${model ? `: ${model}` : ''})`}`
+      + `${entry.effort ? ` effort=${entry.effort}` : effort ? ` effort=${effort} (CLI default)` : ''}${entry.variant ? ` variant=${entry.variant}` : ''}`;
+  };
+  if (Object.keys(saved).length) add('ok', 'CLI default', "the model and effort you chose in that CLI, or the provider's own default if you chose none");
+  // A Claude Code reviewer loads your settings itself, so there it is only this report that misses them.
+  for (const [cli, found] of Object.entries(saved)) if (!found && cli !== 'claude') add('warn', `${cli} default model`, "could not be read, so its reviewers use the provider's default instead of the model you chose");
+  for (const check of optionalChecks) if (mode === 'judge' || lanes[check.lane]) add(check.ok ? 'ok' : 'warn', `optional lane ${check.lane}`, check.ok ? `${formatBinding(check.entry)} (sign-in/provider unverified)` : check.error);
   for (const { lane, entry, ok, error } of checks) {
     const binding = formatBinding(entry);
     add(ok ? 'ok' : 'fail', `lane ${lane}`, ok ? binding : [binding, error].filter(Boolean).join(': '));
@@ -921,6 +942,8 @@ export async function doctorCommand(flags) {
     if (present) add(...await codexTrustRow(file));
     add('warn', 'Codex manual check', `doctor does not parse config.toml. In ${path.join(codexHome(), 'config.toml')}, ensure features.hooks = true and sandbox_workspace_write.writable_roots includes ${JSON.stringify(debateHome())}, preserving existing roots. Restart Codex.`);
   }
+  const left = found.filter(host => !seats.includes(host)).map(host => HOST_LABELS[host].replace(' (experimental)', ''));
+  if (!flags.agent && left.length) add('ok', 'not set up', `${left.join(', ')}; to add one, run npx --yes cross-agent-review`);
   for (const app of installedApps()) {
     add('ok', `app ${app.label}`, app.note);
     for (const { host, dir } of app.uncoveredHomes()) if (!flags.agent || seats.includes(host)) add('warn', `app ${app.label}`, `${HOST_LABELS[host]} sessions using ${dir} are not gated: cross-agent-review does not install hooks there`);

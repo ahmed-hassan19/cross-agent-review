@@ -1295,10 +1295,11 @@ export async function runRelayAsync(options) {
   const web = reviewerWebAccess(options.web);
   if (options.implementer === 'codex') {
     const { runCodex } = await import('./reviewers/codex.mjs');
+    const env = childEnv(options.env);
     const iso = prepareCodexIsolation({
       implementer: 'codex',
       extraArgs: options.extraArgs,
-      env: childEnv(options.env),
+      env,
       codexHomeDir: options.codexHomeDir,
     });
     try {
@@ -1312,6 +1313,7 @@ export async function runRelayAsync(options) {
         extraArgs: options.extraArgs,
         web,
         env: iso.env,
+        userEnv: env,
         inheritStderr: Boolean(options.inheritStderr),
       });
     } finally {

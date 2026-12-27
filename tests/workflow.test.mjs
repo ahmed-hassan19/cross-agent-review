@@ -154,6 +154,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('${isCodex ? 'codex-cli 0.99.0' : '2.1.0 (Claude Code)'}'); process.exit(0); }
+if (args[0] === 'app-server') process.exit(2);
 const out = path.dirname(args[args.indexOf('${isCodex ? '-o' : '--settings'}') + 1]);
 const me = '${implementer}', peer = '${isCodex ? 'claude' : 'codex'}';
 const marker = name => path.join(path.dirname(out), name);
@@ -722,6 +723,7 @@ test('bundled read-only reviewers distinguish in-worktree review artifacts from 
 const fs = require('node:fs'); const path = require('node:path');
 const args = process.argv.slice(2);
 if (args.includes('--version')) { console.log('${version}'); process.exit(0); }
+if (args[0] === 'app-server') process.exit(2);
 const runs = path.join(process.env.DEBATE_HOME, 'runs'), id = fs.readdirSync(runs)[0];
 const attempt = path.join(runs, id, 'round-1', 'attempt-1'), ready = path.join(process.env.XDG_CONFIG_HOME, id);
 function waitFor(file) {

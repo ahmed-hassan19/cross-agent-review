@@ -10,6 +10,7 @@ import {
   parseDurationMs, writeJsonAtomic, readStderrTail, gitTouchedFiles,
   probeVersionAsync, parseExtraArgs, runChildProcess,
 } from '../runner.mjs';
+import { withCliDefaults } from '../cli-defaults.mjs';
 
 function extractThreadId(event) {
   return (
@@ -56,13 +57,14 @@ export async function runCodex({
   extraArgs = [],
   web = 'off',
   env = process.env,
+  userEnv = env,
   inheritStderr = false,
 }) {
   const started = Date.now();
   const startedAt = new Date().toISOString();
   const extra = parseExtraArgs(extraArgs);
-  const model = dials.model ?? null;
-  const effort = dials.effort ?? null;
+  let { model = null, effort = null } = dials;
+  let cliDefaults;
   const session = extra.session;
   const skipGitRepoCheck = extra.skipGitRepoCheck;
 
@@ -108,6 +110,7 @@ export async function runCodex({
       sandbox: 'read-only',
       model,
       effort,
+      cliDefaults,
       subagentModel: null,
       subagentEffort: null,
       webSearch: web,
@@ -167,6 +170,7 @@ export async function runCodex({
     return { exitCode, signal: null, stderrTail: result.stderrTail.join('\n'), result, seconds: Math.round((Date.now() - started) / 1000) };
   }
 
+  ({ cliDefaults, dials: { model = null, effort = null } } = await withCliDefaults('codex', dials, { env: userEnv, inheritStderr }));
   const argv = buildCodexArgv({ model, effort, session, skipGitRepoCheck, finalPath: run.finalPath, web });
   let threadId = null;
   let stdoutBuf = '';

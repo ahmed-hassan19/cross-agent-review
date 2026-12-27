@@ -106,7 +106,7 @@ test('packed skill installs outside the checkout and runs without npm dependenci
       assert.ok(fs.existsSync(path.resolve(path.dirname(file), decodeURIComponent(href.split('#')[0]))), `${file}: broken link ${href}`);
     }
   }
-  const reviewer = '#!/bin/sh\nif [ "$1" != "app-server" ]; then printf called > "$HOME/reviewer-called"; fi\nexit 99\n';
+  const reviewer = '#!/bin/sh\ncase "$*" in app-server*|*--no-session-persistence*) ;; *) printf called > "$HOME/reviewer-called" ;; esac\nexit 99\n';
   env.PATH = makeFakeBin(temp, { claude: reviewer, codex: reviewer });
   const project = path.join(temp, 'project');
   fs.mkdirSync(project);

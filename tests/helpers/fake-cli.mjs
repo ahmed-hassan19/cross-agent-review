@@ -3,6 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
+/** A stand-in CLI that says nothing about its saved model, unless its script answers that itself. */
+export function withoutDefaults(source) {
+  if (/app-server|hooks\/list|\/model|no-session-persistence/.test(source)) return source;
+  const [shebang, ...rest] = source.split('\n');
+  const guard = /node/.test(shebang) ? "if (process.argv[2] === 'app-server' || ['/model', '--no-session-persistence'].some(arg => process.argv.includes(arg))) process.exit(2);" : 'case "$*" in app-server*|*/model*|*--no-session-persistence*) exit 2 ;; esac';
+  return [shebang, guard, ...rest].join('\n');
+}
+
 /**
  * Create a scrubbed bin/ directory containing only essential POSIX tools (git, sh, env, node)
  * plus any requested fake reviewer CLIs (codex, claude, opencode) written from script strings.
@@ -22,7 +30,7 @@ export function makeFakeBin(dir, scripts = {}) {
   if (!fs.existsSync(nodeDest)) fs.symlinkSync(process.execPath, nodeDest);
   for (const [name, source] of Object.entries(scripts)) {
     const target = path.join(binDir, name);
-    fs.writeFileSync(target, source, { mode: 0o755 });
+    fs.writeFileSync(target, ['claude', 'codex', 'agy'].includes(name) ? withoutDefaults(source) : source, { mode: 0o755 });
   }
   return binDir;
 }

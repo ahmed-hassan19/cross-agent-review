@@ -389,7 +389,7 @@ function runtimeModels(file, { from = null, to = null, transcript = false } = {}
 export function modelIdentity(dir, requestedModel = null, parsedResult = undefined) {
   const result = (parsedResult !== undefined ? parsedResult : readJsonIfExists(path.join(dir, 'result.json'))) || {};
   const models = runtimeModels(path.join(dir, 'events.jsonl'));
-  return { requestedModel: result.model ?? requestedModel, servedModel: result.servedModel ?? (models.length === 1 ? models[0] : null) };
+  return { requestedModel: result.cliDefaults?.model ? requestedModel : result.model ?? requestedModel, servedModel: result.servedModel ?? (models.length === 1 ? models[0] : null) };
 }
 export function orchestratorModel(home, run) {
   const session = loadSession(home, run.seat, run.sessionId);
