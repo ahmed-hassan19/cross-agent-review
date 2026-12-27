@@ -7,6 +7,9 @@ npm ci --ignore-scripts
 npm test
 ```
 
+Pull requests are tested on Linux. macOS is tested after the merge, because GitHub often has no macOS machine free. If you have a
+Mac, run `npm test` there too, above all when a change touches processes, paths or terminals.
+
 The runtime also supports Node 18. Keep its scripts free of npm dependencies. Installer dependencies belong
 in `bin/`; hooks must keep working after the npm cache is removed. Tests use temporary homes and stub
 reviewers. Never point installation tests at your real agent settings.
@@ -35,7 +38,8 @@ For a workflow problem, include the failed stage and error class; a full session
 
 ## Releasing
 
-1. Use a clean, reviewed commit. Run `npm ci --ignore-scripts` and `npm test`; verify the CI matrix passes.
+1. Use a clean, reviewed commit. Run `npm ci --ignore-scripts` and `npm test`; verify that the `test` and `macos` workflows
+   passed on that commit. If `macos` never got a machine, a full `npm test` on a Mac does instead.
 2. Choose the release version and update `package.json` and `package-lock.json` together with
    `npm version <version> --no-git-tag-version`. Review the resulting diff and record user-visible changes.
 3. Run `node --test tests/package.test.mjs` on the release candidate. Inspect `npm pack --dry-run` for

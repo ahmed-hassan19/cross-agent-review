@@ -816,7 +816,7 @@ test('a debate reviewer that supplies new_findings as anything but an array is r
 
 // ---------- setup wizard ----------
 
-test('setup wizard writes native config.json on confirm and writes nothing on cancel', async () => {
+test('setup wizard writes native config.json on confirm and writes nothing on cancel', async t => {
   const saved = { PATH: process.env.PATH, HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
   const scratch = fs.mkdtempSync(path.join(SCRATCH, 'setup-'));
   const xdg = path.join(scratch, 'xdg');
@@ -839,7 +839,12 @@ test('setup wizard writes native config.json on confirm and writes nothing on ca
       intro() {}, note() {}, outro() {}, log: { info() {}, warn() {} }, isCancel: () => false,
       select: async ({ initialValue }) => initialValue ?? 'default', confirm: async () => (++confirmCount === 1), cancel() {},
     };
+    // Text like ✓ in a test's output can crash the test runner of Node 22: https://github.com/nodejs/node/issues/65934
+    // The runner's own messages are buffers and still get through.
+    const write = process.stdout.write.bind(process.stdout);
+    const quiet = t.mock.method(process.stdout, 'write', (chunk, ...rest) => typeof chunk === 'string' || write(chunk, ...rest));
     await setup.runSetup(acceptUi);
+    quiet.mock.restore();
     const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.equal(doc.version, 'cross-agent-review.config.v1');
     assert.deepEqual(doc.lead, { cli: 'claude' });
