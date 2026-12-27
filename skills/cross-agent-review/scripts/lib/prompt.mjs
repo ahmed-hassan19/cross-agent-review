@@ -180,16 +180,32 @@ export function createPrompt({ read = readLine, write = (s) => process.stdout.wr
       }
     },
 
-    /** One key out of `keys` (`enter` or a letter), or q to cancel. Without single keys, the letter and Enter. */
+    /**
+     * One of `keys` (`enter` or a letter), or q or no to cancel. A letter answers at once; without single keys, it needs Enter.
+     * Any other character starts a word, which is shown and lasts until Enter. Only y, yes, n and no are answers then, so
+     * that no letter inside "why" and no Enter after "exit" installs anything, and no "o" is left over for the shell.
+     */
     async key({ message, keys }) {
+      const answer = text => {
+        if (/^(n|no|q|quit|cancel)$/.test(text)) return CANCEL;
+        if (/^(y|yes)?$/.test(text)) return keys.includes('enter') ? 'enter' : null;
+        return text !== 'enter' && keys.includes(text) ? text : null;
+      };
       write(`\n${bold(message, tty)} `);
-      for (;;) {
+      for (let word = ''; ;) {
         const raw = press ? press() : await read();
-        const key = press ? raw : raw === null || raw === undefined ? 'cancel' : raw.trim().toLowerCase() || 'enter';
-        if (press && (key === 'cancel' || key === 'q' || keys.includes(key))) write('\n');
-        if (key === 'cancel' || /^(q|quit)$/.test(key)) return CANCEL;
-        if (keys.includes(key)) return key;
-        if (!press) write('  Type one of the letters above and press Enter: ');
+        if (raw === null || raw === undefined) return CANCEL;
+        let text = press ? raw.toLowerCase() : raw.trim().toLowerCase();
+        if (press && raw === 'enter') text = word;
+        else if (press && raw !== 'cancel') {
+          if ([...raw].length > 1) continue; // an arrow
+          if (word || text === 'y' || text === 'n' || !answer(text)) { word += text; write(raw); continue; }
+        }
+        const result = answer(text);
+        if (press) write('\n');
+        if (result) return result;
+        word = '';
+        write(`  ${press ? 'Press one of the keys above' : 'Type one of the letters above and press Enter'}: `);
       }
     },
 
