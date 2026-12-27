@@ -11,8 +11,8 @@ export function levelOf(finding) {
 
 const ALERT = { P0: 'CAUTION', P1: 'WARNING', P2: 'NOTE' };
 
-function statusPhrase(f) {
-  if (f.status === 'contested') return 'contested. The second reviewer disagreed; the main reviewer holds it, reasons below.';
+function statusPhrase(f, isJudged) {
+  if (f.status === 'contested') return `contested. The second reviewer disagreed; the ${isJudged ? 'judge' : 'main reviewer'} holds it, reasons below.`;
   return 'agreed by both reviewers.';
 }
 
@@ -26,13 +26,14 @@ export function suggestionBlock(text) {
 /**
  * One inline comment. The HTML marker stays first so babysit-pr and the re-run check find it.
  * `suggestion` is passed only after the caller checked the anchor covers exactly the replaced lines.
+ * `isJudged` says that a judge made the final call, not the main reviewer.
  */
-export function renderInline(f, suggestion, { isSingle = false } = {}) {
+export function renderInline(f, suggestion, { isSingle = false, isJudged = false } = {}) {
   const level = levelOf(f);
   const quote = (text) => text.split('\n').map(l => `> ${l}`.trimEnd()).join('\n');
   let body = `<!-- debate-review:${f.id} status=${f.status} severity=${f.severity} level=${level} -->\n`;
   body += `> [!${ALERT[level]}]\n`;
-  body += quote(`**${level}${isSingle ? '.' : `, ${statusPhrase(f)}`}** ${f.claim}`) + '\n\n';
+  body += quote(`**${level}${isSingle ? '.' : `, ${statusPhrase(f, isJudged)}`}** ${f.claim}`) + '\n\n';
   if (f.evidence) body += `${f.evidence}\n\n`;
   if (f.recommendation) body += `Suggested: ${f.recommendation}\n\n`;
   if (suggestion !== undefined) body += `${suggestionBlock(suggestion)}\n\n`;

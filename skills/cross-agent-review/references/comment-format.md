@@ -55,7 +55,8 @@ _<debate_note>_
 ````
 
 A contested finding's first line reads `**<level>, contested. The second reviewer disagreed; the
-main reviewer holds it, reasons below.** <claim>`. With one reviewer it is `**<level>.** <claim>`.
+main reviewer holds it, reasons below.** <claim>`. When a judge made the final call, it says `the judge holds it`.
+With one reviewer it is `**<level>.** <claim>`.
 
 The `suggestion` block appears only on agreed findings that the debate reviewer confirmed (or `D*`
 findings), when the final stage kept the original file and lines and the anchor covers exactly those
