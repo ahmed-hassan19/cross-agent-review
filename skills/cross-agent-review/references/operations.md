@@ -180,6 +180,12 @@ The flags are sent on every attempt, including retries and resumed sessions. Cod
 checkout quarantine and standards supplied from the base commit. Plan reviews use the project directory
 without quarantine; put required project guidance in the review input.
 
+When a lane leaves `model` or `effort` open, the runner first asks Codex for the values saved in your `config.toml`
+(`codex app-server`, `config/read`) and passes them on; a project's own `.codex/config.toml` never chooses them. Codex
+with a custom `model_provider` is the exception: reviewers do not load that provider, so they use OpenAI's default model.
+Antigravity reviewers have a private settings folder too, so the runner asks `agy -p /model` in the same way. If a CLI
+does not answer, the review runs on the provider's default, and `setup doctor` warns about it.
+
 ### Web lookup
 
 Reviewers may check outside facts, such as a library's behaviour or a standard, online. They can also read any file your

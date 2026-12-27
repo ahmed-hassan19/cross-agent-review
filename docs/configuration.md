@@ -59,7 +59,10 @@ Give the Lead reviewer your strongest deep-thinking model with high effort, sinc
 Give the Challenger a capable model from a different family; a lighter model saves quota, though very small models
 tend to agree without pushing back.
 
-Omitting `model` uses the CLI default in Claude Code, Codex, and Antigravity. OpenCode requires an explicit `provider/model`.
+Omitting `model` uses the CLI default in Claude Code, Codex, and Antigravity: the model and effort you chose in that CLI,
+for example with `/model`. Only if you never chose one is it the provider's own default, which can be a lower effort than
+you expect. `check` shows what each reviewer will use. OpenCode requires an explicit `provider/model`, and without a
+`variant` it uses the model's own settings.
 `effort` is the reasoning dial for Claude, Codex, and Antigravity; `variant` is OpenCode's provider-specific dial.
 Omit either to use the CLI default. `agy models` lists each model once per effort: set `gemini-4-carbon-high` on its own,
 or `gemini-4-carbon` with `"effort": "high"`. A model name and an `effort` that disagree are rejected. In the installer, `default` and `none` omit the field rather than saving literal strings.

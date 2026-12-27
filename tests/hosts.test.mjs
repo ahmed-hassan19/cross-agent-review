@@ -710,6 +710,7 @@ test('a lane resolves in the orchestrator and reaches the native reviewer as exp
 const fs = require('node:fs');
 const a = process.argv.slice(2);
 if (a[0] === '--version') { console.log('codex-cli 0.99.0'); process.exit(0); }
+if (a[0] === 'app-server') process.exit(2);
 fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify(a));
 fs.writeFileSync(${JSON.stringify(record + '.env')}, JSON.stringify({ claude: process.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS, opencode: process.env.OPENCODE_DISABLE_PROJECT_CONFIG, advisorDisabled: process.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL }));
 fs.writeFileSync(a[a.indexOf('-o') + 1], '{}');

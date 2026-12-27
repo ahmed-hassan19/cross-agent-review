@@ -10,7 +10,7 @@ import { initSync, parse, edit } from '@rainbowatcher/toml-edit-js';
 import {
   HOST_LABELS, REVIEWER_LABELS, ROLES_NOTE as rolesNote, hostHomes, hostSkillDir,
   hookEntries, mergeHooks, opencodePlugin, chooseMode, chooseReviewers, defaultReviewers, hasOnlyNativeReviewers, reviewerReadiness, reviewerWarnings,
-  LEGACY_NAME, hasLegacyHooks, marker, installedHosts,
+  LEGACY_NAME, hasLegacyHooks, marker, installedHosts, hookedHosts,
 } from '../skills/cross-agent-review/scripts/setup.mjs';
 import { SKILL_DIR, debateHome, repositoryScope, writeAtomic, skillVersion, runningReview, automationOff, onPath, opencodeHasSessionHooks, OPENCODE_SESSION_HOOKS_MIN } from '../skills/cross-agent-review/scripts/lib/common.mjs';
 import { CONFIG_VERSION, REVIEWER_CLIS as reviewerCLIs, ROLE_LANES, rolesOf, globalConfigPath, activeConfigPath, legacyConfigPath, parseConfigDocument } from '../skills/cross-agent-review/scripts/lib/config.mjs';
@@ -238,10 +238,7 @@ const describe = lane => [lane.implementer === 'native' ? `${lane.provider}, sta
 
 /** Agents to install for without asking: those that already have our hooks, or on a first installation all of them. */
 function defaultHosts() {
-  const hooked = Object.keys(HOST_LABELS).filter(host => {
-    const text = read(hookEntries(host, path.join(installDir(), 'scripts', 'debate.mjs')).file);
-    return text.replaceAll('\\"', '"').includes(marker(host));
-  });
+  const hooked = hookedHosts(path.join(installDir(), 'scripts', 'debate.mjs'));
   // A CLI that is only used as a reviewer gets no hooks from an update.
   return hooked.length || ownedSkill(installDir()) || ownedSkill(legacyInstallDir()) ? hooked : installedHosts();
 }

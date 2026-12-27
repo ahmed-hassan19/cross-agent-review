@@ -11,6 +11,7 @@ import {
   captureReadOnlyTripwire, evaluateReadOnlyTripwire,
   parseExtraArgs, runChildProcess,
 } from '../runner.mjs';
+import { withCliDefaults } from '../cli-defaults.mjs';
 
 /**
  * Headless agy ends the run with an empty answer when a tool would need a prompt, so reads are allowed outright.
@@ -109,8 +110,8 @@ export async function runAgy({
   const started = Date.now();
   const startedAt = new Date().toISOString();
   const { session } = parseExtraArgs(extraArgs);
-  const model = dials.model ?? null;
-  const effort = dials.effort ?? null;
+  let { model = null, effort = null } = dials;
+  let cliDefaults;
 
   if (model !== null && !SAFE_SHELL_MODEL.test(model)) {
     throw new Error('--model contains unsupported characters (allowed: letters, digits, . _ : / -)');
@@ -172,6 +173,7 @@ export async function runAgy({
       workdir: cwd,
       model,
       effort,
+      cliDefaults,
       timeout,
       readOnly: true,
       resumed: Boolean(session),
@@ -206,6 +208,7 @@ export async function runAgy({
   }
   agyVersion = probe.version || 'unknown';
 
+  ({ cliDefaults, dials: { model = null, effort = null } } = await withCliDefaults('agy', dials, { env, inheritStderr }));
   const stdoutDecoder = new StringDecoder('utf8');
   const scan = makeEventScanner((event) => handleEvent(event, state, run));
 

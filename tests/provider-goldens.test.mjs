@@ -72,6 +72,7 @@ fs.writeFileSync(path.join(bin, 'codex'), `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 if (args.includes('--version')) { console.log('codex-cli 0.169.0'); process.exit(0); }
+if (args[0] === 'app-server') process.exit(2);
 const stdin = fs.readFileSync(0, 'utf8');
 fs.writeFileSync(process.env.CAPTURE_FILE, JSON.stringify({
   argv: args,
@@ -124,6 +125,7 @@ fs.writeFileSync(path.join(bin, 'agy'), `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 if (args.includes('--version')) { console.log('1.6.1'); process.exit(0); }
+if (args.includes('/model')) process.exit(2);
 fs.writeFileSync(process.env.CAPTURE_FILE, JSON.stringify({
   argv: args,
   stdin: fs.readFileSync(0, 'utf8'),

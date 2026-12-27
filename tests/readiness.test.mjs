@@ -17,7 +17,8 @@ const nativeCfg = (cliName, extra = {}) => ({
   ...extra,
 });
 const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
-const NEVER_CALLED = '#!/bin/sh\nprintf called > "$HOME/reviewer-called"\nexit 99\n';
+/** Asking a CLI for its saved model is not a review: it starts no turn. */
+const NEVER_CALLED = '#!/bin/sh\ncase "$*" in app-server*|*--no-session-persistence*|*/model*) exit 2 ;; esac\nprintf called > "$HOME/reviewer-called"\nexit 99\n';
 let home, repo, globalFile;
 /** Puts these programs on the doctor's PATH. */
 const addClis = scripts => makeFakeBin(home, scripts);
@@ -142,6 +143,7 @@ process.stdin.on('data', chunk => {
     const message = JSON.parse(buffer.slice(0, end));
     if (message.method === 'initialize') console.log(JSON.stringify({ id: message.id, result: {} }));
     else if (message.method === 'hooks/list') console.log(JSON.stringify({ id: message.id, result: { data: [{ hooks: ${JSON.stringify(hooks)} }] } }));
+    else if (message.method === 'config/read') console.log(JSON.stringify({ id: message.id, result: { config: { model: 'gpt-chosen', model_reasoning_effort: 'high' } } }));
     else if (message.method !== 'initialized') fs.writeFileSync(${JSON.stringify(path.join(home, 'unexpected-call'))}, message.method);
   }
 });
@@ -149,6 +151,8 @@ process.stdin.on('data', chunk => {
   const result = doctor('--agent', 'codex');
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /✓ hooks codex: definition marker found/);
+  assert.match(result.stdout, /✓ lane review-main: codex \(CLI default model: gpt-chosen\) effort=high \(CLI default\)/);
+  assert.match(result.stdout, /✓ CLI default: the model and effort you chose in that CLI, or the provider's own default if you chose none/);
   assert.ok(result.stdout.includes(`! codex hook trust: ${entries.file}:0 (untrusted); rerun the installer or run /hooks in Codex`), result.stdout);
   assert.equal(fs.existsSync(path.join(home, 'unexpected-call')), false, 'doctor must stay read-only');
 });
@@ -171,7 +175,8 @@ test('optional judge diagnostics warn without changing mandatory readiness or in
     assert.equal(ready.ok, true); assert.equal(ready.optionalChecks[0].ok, false);
     assert.equal(ready.checks.some(c => c.lane === 'plan-judge'), false);
     const result = doctor('--agent', 'claude');
-    assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /! optional lane plan-judge:/);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(/! optional lane plan-judge:/.test(result.stdout), Boolean(entry), 'a judge that nobody asked for is not missing');
   }
   const config = nativeCfg('claude', { lanes: { 'plan-judge': { cli: 'opencode' } } });
   write(globalFile, JSON.stringify(config));

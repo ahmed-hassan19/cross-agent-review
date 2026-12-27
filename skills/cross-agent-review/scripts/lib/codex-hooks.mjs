@@ -4,11 +4,9 @@
 // features.hooks is set, as { data: [{ hooks: [{ key, command, source, currentHash, trustStatus }] }] }.
 // `config/batchWrite` with an upsert on hooks.state adds [hooks.state."<key>"] trusted_hash entries, keeps the
 // other entries, and preserves the rest of config.toml (comments, inline tables).
-import { askCli } from './model-catalog.mjs';
+import { CODEX_APP_SERVER, CODEX_INITIALIZE, askCli } from './model-catalog.mjs';
 
 const TIMEOUT_MS = 10_000; // app-server loads plugins before answering
-const ARGS = ['app-server', '--listen', 'stdio://'];
-const INITIALIZE = { id: 1, method: 'initialize', params: { clientInfo: { name: 'cross_agent_review', title: 'Cross-Agent Review', version: '0.1.0' }, capabilities: {} } };
 const LIST = 2, WRITE = 3, VERIFY = 4;
 
 const eventOf = command => command.trim().split(/\s+/).at(-1);
@@ -28,7 +26,7 @@ function respond(handlers) {
   return (message, send) => {
     if (message.id === undefined) return null;
     if (message.error) throw new Error(message.error.message || 'app-server error');
-    if (message.id === INITIALIZE.id) {
+    if (message.id === CODEX_INITIALIZE.id) {
       send({ method: 'initialized' });
       send({ id: LIST, method: 'hooks/list', params: {} });
       return null;
@@ -39,7 +37,7 @@ function respond(handlers) {
 
 /** Read-only trust report for hooks `owns` accepts: { hooks, missing }, or null when the app-server cannot answer. */
 export function codexHookStatus({ owns, events, spawnImpl, timeout = TIMEOUT_MS }) {
-  return askCli('codex', ARGS, INITIALIZE, respond({
+  return askCli('codex', CODEX_APP_SERVER, CODEX_INITIALIZE, respond({
     [LIST]: result => {
       const hooks = owned(result, owns);
       return { hooks, missing: missingFrom(events, hooks) };
@@ -55,7 +53,7 @@ export function trustCodexHooks({ commands, spawnImpl, timeout = TIMEOUT_MS }) {
   const owns = command => commands.includes(command);
   const events = commands.map(eventOf);
   let before = [];
-  return askCli('codex', ARGS, INITIALIZE, respond({
+  return askCli('codex', CODEX_APP_SERVER, CODEX_INITIALIZE, respond({
     [LIST]: (result, send) => {
       before = owned(result, owns);
       const untrusted = before.filter(hook => hook.trustStatus === 'untrusted' || hook.trustStatus === 'modified');

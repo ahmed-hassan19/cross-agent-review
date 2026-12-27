@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { createState, enterText, laneNotes, render, settingsRows, update } from '../skills/cross-agent-review/scripts/lib/settings-screen.mjs';
 import { openSettings, saveSettings } from '../skills/cross-agent-review/scripts/settings.mjs';
+import { hookEntries, mergeHooks } from '../skills/cross-agent-review/scripts/setup.mjs';
 import { canReadKeys } from '../skills/cross-agent-review/scripts/lib/prompt.mjs';
 import { repositoryScope } from '../skills/cross-agent-review/scripts/lib/common.mjs';
 import { makeFakeBin } from './helpers/fake-cli.mjs';
@@ -334,4 +335,20 @@ test('doctor looks at the agents this computer has, and at the reviewers even wh
   const one = run();
   assert.match(one.stdout, /! hooks claude: not installed/);
   assert.doesNotMatch(one.stdout, /hooks (codex|cursor|opencode|agy)|seat codex/);
+});
+
+test('doctor leaves out agents you did not choose, and still warns when a chosen one lost its hooks', () => {
+  writeConfig({ ...pair, lead: { cli: 'claude' } });
+  for (const dir of ['.claude', '.codex', '.cursor', '.gemini/config']) fs.mkdirSync(path.join(home, dir), { recursive: true });
+  const entries = hookEntries('claude', cli);
+  fs.writeFileSync(entries.file, JSON.stringify(mergeHooks('claude', {}, entries)));
+  const run = () => spawnSync(process.execPath, [cli, 'check'], { encoding: 'utf8', cwd: home }).stdout;
+  const chosen = run();
+  assert.match(chosen, /✓ hooks claude/);
+  assert.match(chosen, /✓ not set up: Codex, Cursor, Antigravity; to add one, run npx --yes cross-agent-review/);
+  assert.doesNotMatch(chosen, /hooks (codex|cursor|agy)|seat (codex|cursor|agy)|Codex manual check/);
+  fs.mkdirSync(path.join(home, '.codex/skills/cross-agent-review'), { recursive: true });
+  const broken = run();
+  assert.match(broken, /! hooks codex: not installed/);
+  assert.match(broken, /✓ not set up: Cursor, Antigravity;/);
 });

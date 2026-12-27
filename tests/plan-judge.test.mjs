@@ -44,6 +44,7 @@ function stub(name, version, body) {
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log(${JSON.stringify(version)}); process.exit(0); }
+if (args[0] === 'app-server') process.exit(2);
 const brief = fs.readFileSync(0, 'utf8');
 fs.writeFileSync(${JSON.stringify(path.join(root, `argv-${name}.json`))}, JSON.stringify(args));
 ${body}`);

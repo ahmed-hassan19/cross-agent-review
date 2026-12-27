@@ -29,14 +29,18 @@ export function modelMenu(cli, catalog, existing = null) {
   return options;
 }
 
+export const CLAUDE_QUERY = ['-p', '--safe-mode', '--no-session-persistence', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'];
+export const CODEX_APP_SERVER = ['app-server', '--listen', 'stdio://'];
+export const CODEX_INITIALIZE = { id: 1, method: 'initialize', params: { clientInfo: { name: 'cross_agent_review', title: 'Cross-Agent Review', version: '0.1.0' }, capabilities: {} } };
+
 /**
  * Speak JSON lines with a CLI until `onMessage` returns a non-null result. Resolves `failure` on spawn errors, exit,
  * timeout, or when `onMessage` throws.
  */
-export function askCli(cli, args, first, onMessage, failure, { spawnImpl = spawn, timeout = TIMEOUT_MS } = {}) {
+export function askCli(cli, args, first, onMessage, failure, { spawnImpl = spawn, timeout = TIMEOUT_MS, env, cwd } = {}) {
   return new Promise(resolve => {
     let child;
-    try { child = spawnImpl(cli, args, { stdio: ['pipe', 'pipe', 'ignore'] }); }
+    try { child = spawnImpl(cli, args, { stdio: ['pipe', 'pipe', 'ignore'], env, cwd }); }
     catch { resolve(failure); return; }
     let done = false;
     let buffer = '';
@@ -80,7 +84,7 @@ const catalog = cli => ids => {
  * (SDKControlInitializeResponse.models) without starting a turn. --safe-mode skips the user's hooks and plugins.
  */
 export function claudeModels(options) {
-  return askCli('claude', ['-p', '--safe-mode', '--no-session-persistence', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
+  return askCli('claude', CLAUDE_QUERY,
     { type: 'control_request', request_id: 'models', request: { subtype: 'initialize' } },
     message => {
       if (message.type !== 'control_response' || message.response?.request_id !== 'models') return null;
@@ -91,8 +95,7 @@ export function claudeModels(options) {
 }
 
 export function codexModels(options) {
-  return askCli('codex', ['app-server', '--listen', 'stdio://'],
-    { id: 1, method: 'initialize', params: { clientInfo: { name: 'cross_agent_review', title: 'Cross-Agent Review', version: '0.1.0' }, capabilities: {} } },
+  return askCli('codex', CODEX_APP_SERVER, CODEX_INITIALIZE,
     (message, send) => {
       if (message.id === 1 && message.result) {
         send({ method: 'initialized' });
