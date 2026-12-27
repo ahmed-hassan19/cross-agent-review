@@ -3,7 +3,8 @@
 import { pathToFileURL } from 'node:url';
 
 export const UNACQUIRED_ANNOTATION_SUBSTRING = 'the job was not acquired by runner of type hosted';
-export const MAX_ATTEMPTS = 3;
+// Also in the condition of rerun-unacquired-macos.yml.
+export const MAX_ATTEMPTS = 10;
 const API_BASE = 'https://api.github.com';
 const PASSING_CONCLUSIONS = new Set(['success', 'skipped', 'neutral']);
 const ELIGIBLE_RUN_CONCLUSIONS = new Set(['failure', 'cancelled']);
