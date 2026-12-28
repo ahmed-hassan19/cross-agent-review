@@ -740,6 +740,16 @@ test('plan: with its state inside the checkout, a detached worker writes nothing
     'claude:plan-claude': { ...planReview('Slow sibling ok.'), after: 'claude:alt-claude', observe: { dir: home, out } },
   });
   script.env.DEBATE_HOME = home;
+  // The command that starts the worker is slow to record its pid, so a reviewer would see run.json change.
+  const slowPid = at('slow-pid.cjs');
+  fs.writeFileSync(slowPid, `const fs = require('node:fs'), child = require('node:child_process'), { spawn } = child, { renameSync } = fs;
+let isStarted = false;
+if (process.argv.includes('--detach')) {
+  child.spawn = (...args) => { isStarted = true; return spawn(...args); };
+  fs.renameSync = (from, to) => { if (isStarted && to.endsWith('run.json')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250); renameSync(from, to); };
+  require('node:module').syncBuiltinESMExports();
+}`);
+  script.env.NODE_OPTIONS = `--require ${JSON.stringify(slowPid)}`;
   const { doc: { runId } } = reviewPlan(repo, 'in-worktree', script, '--detach');
   const waited = runJson(['plan', 'wait', '--run', runId, '--max-wait', '2m'], script.env);
   assert.equal(waited.runStatus, 'awaiting_verdict', JSON.stringify(waited));

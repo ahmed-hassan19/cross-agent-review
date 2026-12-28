@@ -199,12 +199,14 @@ export function failReviewAttempt(run, round, attempt, failure, error, result = 
 }
 export function currentRound(run) { return run.rounds.at(-1) ?? null; }
 export function currentAttempt(round) { return round?.attempts.at(-1) ?? null; }
+/** `pid` can also be a function that starts the worker; it runs under the lock that `waitForStart` waits for. Returns the pid. */
 export function setAttemptPid(home, runId, roundNo, attemptNo, pid) {
-  updateRun(home, runId, run => {
-    const attempt = run.rounds[roundNo - 1]?.attempts[attemptNo - 1];
-    if (attempt?.status === 'running') attempt.pid = pid;
+  const attemptOf = run => run.rounds[roundNo - 1]?.attempts[attemptNo - 1];
+  return attemptOf(updateRun(home, runId, run => {
+    const attempt = attemptOf(run);
+    if (attempt?.status === 'running') attempt.pid = typeof pid === 'function' ? pid() : pid;
     return run;
-  });
+  }))?.pid;
 }
 /** Poll a running review attempt until it finishes, times out, or its worker dies; `wake` ends the wait early. */
 export function waitForReview(home, runId, maxWaitMs, { pollJudge = null, wake = () => false } = {}) {

@@ -15,7 +15,7 @@ import {
   resolveCwdArg, parseDuration, git, gitText, repoIdentity, headSha, emptyTreeSha, resolveCommit, treeOf, parentsOf, branchOf, isAncestor,
   commitsInRange as listCommits, porcelainStatus, hasUnmerged, hasHiddenIndexBits, dirtySubmodules,
   remoteContains, remotePushUrls, remoteIsMirror, pushCommand, deleteCommand, githubRepoFromUrl, candidateStateFor, scanDiffForSecrets, SEATS, CLI, cliCommand,
-  loadLaneConfig, readSettings, incrementalCodeReviewEnabled, codeReviewJudgeEnabled, spawnDetached, usageFromRelayDir, addUsage, emptyUsage, validateVerdictDoc, verdictDeclaresChange, missedDeclaresChange,
+  loadLaneConfig, readSettings, incrementalCodeReviewEnabled, codeReviewJudgeEnabled, spawnDetached, waitForStart, usageFromRelayDir, addUsage, emptyUsage, validateVerdictDoc, verdictDeclaresChange, missedDeclaresChange,
   orchestratorUsageFromTranscript, upsertStatsRow, appendAuditRow, statsRowFromRun, statsCommand, parseArgs,
   scopeWarning, withRepositoryScopeLock, gitCommonDir,
 } from './lib/common.mjs';
@@ -763,8 +763,7 @@ async function reviewCommand(flags) {
   const attempt = currentAttempt(round);
   if (flags.detach || native) {
     const logPath = path.join(runDir(home, run.runId), attempt.dir, 'worker.log');
-    const pid = spawnDetached(CLI, ['code', '_worker', '--run', run.runId, '--round', String(round.round), '--attempt', String(attempt.attempt)], logPath);
-    setAttemptPid(home, run.runId, round.round, attempt.attempt, pid);
+    const pid = setAttemptPid(home, run.runId, round.round, attempt.attempt, () => spawnDetached(CLI, ['code', '_worker', '--run', run.runId, '--round', String(round.round), '--attempt', String(attempt.attempt)], logPath));
     printJson(codeDoc(loadRun(home, run.runId), { status: 'running', pid, wait: cliCommand(`code wait --run ${run.runId} --max-wait 180s --compact`) }));
     return 0;
   }
@@ -1152,7 +1151,9 @@ function approveDeleteCommand(flags) {
   }, home);
 }
 async function workerCommand(flags) {
-  await runCodeAttempt(debateHome(), validateRunId(flags.run), Number(flags.round), Number(flags.attempt));
+  const home = debateHome(), runId = validateRunId(flags.run);
+  waitForStart(home, runId);
+  await runCodeAttempt(home, runId, Number(flags.round), Number(flags.attempt));
   return 0;
 }
 
