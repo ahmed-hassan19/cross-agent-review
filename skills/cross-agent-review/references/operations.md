@@ -304,7 +304,15 @@ it for them. It leaves `lanes`, `fallbackLanes`, inline `fallbacks` and other op
 
 If you need automatic reviews off before removing the hooks, run `npx --yes cross-agent-review scope disable --cwd "/path/to/project"` for each clone. If a candidate is active, finish it or explicitly waive it before disabling. Linked worktrees share the opt-out.
 
-Then close your agent sessions and remove the following entries in your editor. Preserve unrelated settings; do not restore a whole old settings backup over newer edits.
+Then close your agent sessions and run this in your own terminal:
+
+```sh
+npx --yes cross-agent-review uninstall
+```
+
+It lists the files, asks once, backs them up, and takes out only what was added for reviews. Your reviewer settings and review history stay. To remove a single agent, run the installer and untick it; an agent that also reads `~/.agents/skills` can then still review when you ask.
+
+To do it by hand, remove the following entries in your editor. Preserve unrelated settings; do not restore a whole old settings backup over newer edits.
 
 | Location (default) | Remove |
 |---|---|

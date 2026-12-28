@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // debate.mjs — the single entrypoint (one permission allowlist entry covers every command).
 import path from 'node:path';
-import { SEATS, runCli, isMainModule, usage, parseArgs, printJson, resolveCwdArg, repositoryScope, changeRepositoryScope, debateHome, ensureHome, statsCommand, skillVersion } from './lib/common.mjs';
+import { SEATS, runCli, isMainModule, usage, parseArgs, printJson, resolveCwdArg, repositoryScope, changeRepositoryScope, debateHome, markReviewing, ensureHome, statsCommand, skillVersion } from './lib/common.mjs';
 
 const HELP = `debate.mjs — plan cross-review, local candidate review with a push gate, and PR review
 
@@ -53,6 +53,8 @@ export function scopeSummary(r) {
 
 /** review.mjs exits 2 (usage) and 3 (already reviewed) itself; any thrown failure exits 1 with the debate-review: prefix. */
 async function review(argv) {
+  // On exit, because review.mjs also ends the process itself.
+  if (!argv.some(arg => arg === '--help' || arg === '-h')) process.once('exit', markReviewing(debateHome()));
   try {
     await (await import('./review.mjs')).main(argv);
   } catch (error) {

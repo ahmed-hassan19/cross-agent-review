@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { parse } from '@rainbowatcher/toml-edit-js';
-import { install, prepareInstall, applyInstall, mergeCodex } from '../bin/cross-agent-review.mjs';
-import { chooseReviewers, defaultReviewers, proposeDefaultConfig, reviewerWarnings } from '../skills/cross-agent-review/scripts/setup.mjs';
-import { shellQuote, resetOpencodeMajor } from '../skills/cross-agent-review/scripts/lib/common.mjs';
+import { install, uninstall, prepareInstall, prepareUninstall, applyInstall, mergeCodex, unmergeCodex } from '../bin/cross-agent-review.mjs';
+import { applyReviewerPairs, hookEntries, chooseReviewers, defaultReviewers, proposeDefaultConfig, reviewerWarnings } from '../skills/cross-agent-review/scripts/setup.mjs';
+import { markReviewing, shellQuote, resetOpencodeMajor } from '../skills/cross-agent-review/scripts/lib/common.mjs';
 import { makeFakeBin } from './helpers/fake-cli.mjs';
 import { git, makeTmp } from './helpers/repo.mjs';
 
@@ -491,6 +491,243 @@ test('the OpenCode wizard promises automatic reviews on 2.x builds with session 
   }
 });
 
+const ALL_HOSTS = ['claude', 'codex', 'cursor', 'opencode', 'agy'];
+const pretty = value => `${JSON.stringify(value, null, 2)}\n`;
+const command = { type: 'command', command: 'other-tool' };
+/** Settings of somebody who has hooks of their own in every agent; returns what each file says. */
+function writeOwnSettings() {
+  const files = {
+    [settings]: pretty({ theme: 'dark', hooks: { Stop: [{ hooks: [command] }] }, permissions: { allow: ['Bash(git status)'] } }),
+    [hooks]: pretty({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [command] }] } }),
+    [path.join(home, '.cursor/hooks.json')]: pretty({ version: 1, hooks: { stop: [{ command: 'other-tool' }] } }),
+    [path.join(home, '.gemini/config/hooks.json')]: pretty({ mine: { Stop: [command] } }),
+    [toml]: '# mine\n[features]\nhooks = true\n\n[sandbox_workspace_write]\nwritable_roots = [\n  "/work", # job\n]\n',
+  };
+  for (const [file, text] of Object.entries(files)) write(file, text);
+  return files;
+}
+const skillLinks = () => ['.claude', '.codex', '.cursor', '.config/opencode'].map(dir => path.join(home, dir, 'skills/cross-agent-review'));
+const isThere = file => fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined;
+
+test('uninstalling gives every agent its own settings back, and keeps the reviewer settings and history', async () => {
+  const own = writeOwnSettings();
+  applyInstall(plan({ hosts: ALL_HOSTS }));
+  for (const [file, text] of Object.entries(own)) assert.notEqual(read(file), text, file);
+  write(path.join(target, 'notes.md'), 'mine');
+  write(path.join(home, 'state/runs/one/run.json'), '{}');
+  const before = read(config);
+  const shown = [], ui = answer => ({ intro() {}, note: text => shown.push(text), cancel: text => shown.push(text), confirm: async () => answer });
+  for (const answer of [false, CANCEL]) assert.equal(await uninstall(ui(answer)), 0);
+  assert.match(shown[1], /Nothing was removed/);
+  assert.equal(isThere(target), true);
+  assert.equal(await uninstall(ui(true)), 0);
+  for (const [file, text] of Object.entries(own)) assert.deepEqual(file === toml ? parse(read(file)) : read(file), file === toml ? parse(text) : text, file);
+  assert.match(read(toml), /"\/work", # job/);
+  assert.deepEqual([target, path.join(home, '.config/opencode/plugins/debate.js'), ...skillLinks()].filter(isThere), []);
+  assert.equal(read(config), before);
+  assert.equal(isThere(path.join(home, 'state/runs/one/run.json')), true);
+  const root = shown.at(-1).match(/Backups: (.*)/)[1].replace(/^~/, home);
+  const { backup } = json(path.join(root, 'manifest.json')).find(({ file }) => file === target);
+  assert.equal(read(path.join(backup, 'notes.md')), 'mine', 'a file added to the skill folder is in the backup');
+  assert.equal(await uninstall(ui(true)), 0);
+  assert.match(shown.at(-1), /is not installed/);
+});
+
+test('unticking an agent removes only that one, and a skills folder that another agent shares stays', () => {
+  const own = writeOwnSettings();
+  applyInstall(plan({ hosts: ALL_HOSTS }));
+  const kept = [settings, path.join(home, '.cursor/hooks.json')].map(read);
+  const removal = plan({ hosts: ['claude', 'cursor'], removed: ['codex', 'opencode', 'agy'] });
+  assert.equal(removal.movesFromOldName, false);
+  applyInstall(removal);
+  assert.deepEqual([settings, path.join(home, '.cursor/hooks.json')].map(read), kept);
+  assert.equal(read(hooks), own[hooks]);
+  assert.deepEqual(parse(read(toml)).sandbox_workspace_write.writable_roots, ['/work']);
+  assert.deepEqual(skillLinks().map(isThere), [true, false, true, false]);
+  assert.equal(isThere(target), true);
+
+  fs.rmSync(path.join(home, '.codex/skills'), { recursive: true });
+  fs.symlinkSync(path.join(home, '.claude/skills'), path.join(home, '.codex/skills'), 'dir');
+  applyInstall(plan());
+  applyInstall(plan({ hosts: ['claude'], removed: ['codex'] }));
+  assert.equal(read(hooks), own[hooks]);
+  assert.equal(isThere(skillLinks()[0]), true, 'Claude Code still uses it');
+});
+
+test('uninstalling leaves a skill folder alone that is not ours, and refuses during a review', () => {
+  applyInstall(plan({ hosts: ['claude'] }));
+  const foreign = path.join(home, '.cursor/skills/cross-agent-review');
+  write(path.join(foreign, 'SKILL.md'), 'name: something-else\n');
+  const removal = prepareUninstall();
+  assert.equal(removal.changes.some(({ file }) => file === foreign), false);
+  write(path.join(home, 'state/runs/live/run.json'), JSON.stringify({ rounds: [{ attempts: [{ status: 'running', startedAt: new Date().toISOString(), pid: process.pid }] }] }));
+  assert.throws(() => prepareUninstall(), /Review live is still running/);
+  assert.throws(() => applyInstall(removal), /Review live is still running/);
+  fs.rmSync(path.join(home, 'state/runs'), { recursive: true });
+  const done = markReviewing(process.env.DEBATE_HOME);
+  assert.throws(() => prepareUninstall(), new RegExp(`Review in process ${process.pid} is still running`), 'a pull request review has no run');
+  assert.throws(() => applyInstall(removal), /is still running/);
+  done();
+  assert.ok(prepareUninstall());
+  write(path.join(home, 'state/reviewing/999999999'), '');
+  assert.ok(prepareUninstall(), 'a review that was killed does not count');
+  assert.equal(isThere(target), true);
+});
+
+test('marking a review touches no other file, also when the folder is a link', () => {
+  const elsewhere = path.join(home, 'elsewhere'), marks = path.join(home, 'state/reviewing');
+  write(path.join(elsewhere, 'notes.txt'), 'mine');
+  write(path.join(elsewhere, String(process.pid)), 'mine');
+  write(path.join(marks, 'notes.txt'), 'mine');
+  fs.symlinkSync(path.join(elsewhere, 'notes.txt'), path.join(marks, String(process.pid)));
+  markReviewing(process.env.DEBATE_HOME)();
+  assert.deepEqual([fs.readdirSync(marks), read(path.join(elsewhere, 'notes.txt'))], [['notes.txt'], 'mine']);
+  fs.rmSync(marks, { recursive: true });
+  fs.symlinkSync(elsewhere, marks, 'dir');
+  markReviewing(process.env.DEBATE_HOME)();
+  assert.deepEqual(fs.readdirSync(elsewhere).sort().map(name => read(path.join(elsewhere, name))), ['mine', 'mine']);
+});
+
+test('a pull request review marks itself as running until it ends', () => {
+  const marks = path.join(home, 'state/reviewing');
+  addClis({ gh: `#!/bin/sh\nfor f in "${marks}"/*; do echo "\${f##*/}" >> "${home}/seen"; done\nexit 1\n` });
+  const entry = path.resolve('skills/cross-agent-review/scripts/debate.mjs');
+  assert.equal(spawnSync(process.execPath, [entry, 'review'], { cwd: home }).status, 2);
+  assert.deepEqual(fs.readdirSync(marks), [], 'also when it leaves with its own exit code');
+  const { status, pid } = spawnSync(process.execPath, [entry, 'review', 'https://github.com/o/r/pull/1', '--dry-run'], { encoding: 'utf8', cwd: home });
+  assert.equal(status, 1);
+  assert.match(read(path.join(home, 'seen')), new RegExp(`^${pid}$`, 'm'));
+  assert.deepEqual(fs.readdirSync(marks), []);
+});
+
+test('uninstalling touches nothing in an agent that it was not installed for', () => {
+  const doc = pretty({ 'cross-agent-review': { Stop: [command] } }), agy = path.join(home, '.gemini/config/hooks.json');
+  write(agy, doc);
+  write(hooks, pretty({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'node "/tools/team-debate.mjs" hook codex Stop' }] }] } }));
+  write(path.join(home, '.cursor/hooks.json'), 'not JSON');
+  write(path.join(home, '.config/opencode/plugins/debate.js'), '// my own, runs debate.mjs" hook opencode\n');
+  write(toml, `[sandbox_workspace_write]\nwritable_roots = ["${process.env.DEBATE_HOME}"]\n`);
+  applyInstall(plan({ hosts: ['claude'] }));
+  assert.deepEqual(prepareUninstall().changes.map(({ file }) => file), [settings, skillLinks()[0], target]);
+  const dotfiles = path.join(home, 'dotfiles.toml');
+  write(dotfiles, 'model = "x"\n');
+  fs.rmSync(toml);
+  fs.symlinkSync(dotfiles, toml);
+  write(hooks, pretty({ hooks: { Stop: [{ hooks: [{ type: 'command', command: `node "${target}/scripts/debate.mjs" hook codex Stop` }] }] } }));
+  assert.equal(prepareUninstall().changes.some(({ file }) => file === toml), false, 'a linked file without our root needs no change');
+});
+
+test('uninstalling finds the permission for a linked skills folder, and links whose target is already gone', () => {
+  const real = path.join(home, 'opt/catalog');
+  fs.mkdirSync(real, { recursive: true });
+  fs.mkdirSync(path.join(home, '.agents'));
+  fs.symlinkSync(real, path.join(home, '.agents/skills'), 'dir');
+  applyInstall(plan({ hosts: ['claude'] }));
+  assert.ok(read(settings).includes('opt/catalog/cross-agent-review/scripts/debate.mjs'));
+  fs.rmSync(target, { recursive: true });
+  applyInstall(plan({ hosts: ['claude'] }));
+  fs.rmSync(target, { recursive: true });
+  applyInstall(prepareUninstall());
+  assert.deepEqual([json(settings), isThere(skillLinks()[0])], [{}, false]);
+  // The same folder from when the skill was called cross-debate, both when updating and when uninstalling.
+  const old = pretty({ permissions: { allow: ['Bash(git status)', `Bash(node "${real}/cross-debate/scripts/debate.mjs":*)`] } });
+  write(settings, old);
+  assert.equal(plan({ hosts: ['claude'] }).changes.find(({ file }) => file === settings).value.includes('cross-debate'), false);
+  applyInstall(prepareUninstall());
+  assert.deepEqual(json(settings), { permissions: { allow: ['Bash(git status)'] } });
+  // A skill linked by hand to a checkout: `setup hooks` allows the real path as well.
+  const checkout = path.join(home, 'checkout/skill');
+  fs.cpSync(path.resolve('skills/cross-agent-review'), checkout, { recursive: true });
+  fs.symlinkSync(checkout, skillLinks()[0], 'dir');
+  const { allow } = hookEntries('claude', path.join(skillLinks()[0], 'scripts/debate.mjs'));
+  assert.equal(allow.length, 2);
+  write(settings, pretty({ permissions: { allow: ['Bash(git status)', ...allow] } }));
+  applyInstall(prepareUninstall());
+  assert.deepEqual([json(settings), isThere(skillLinks()[0]), isThere(checkout)], [{ permissions: { allow: ['Bash(git status)'] } }, false, true]);
+  // The same with the shared folder as the link, and with the old name.
+  const oldName = file => path.join(path.dirname(file), 'cross-debate');
+  for (const link of [target, oldName(target), oldName(skillLinks()[0])]) {
+    fs.symlinkSync(checkout, link, 'dir');
+    write(settings, pretty({ permissions: { allow: ['Bash(git status)', ...hookEntries('claude', path.join(link, 'scripts/debate.mjs')).allow] } }));
+    applyInstall(prepareUninstall());
+    assert.deepEqual([json(settings), isThere(link), isThere(checkout)], [{ permissions: { allow: ['Bash(git status)'] } }, false, true], link);
+  }
+});
+
+test('an update that cannot note where its backups are is undone', (t) => {
+  applyInstall(plan({ hosts: ['claude'] }));
+  write(path.join(target, 'notes.md'), 'mine');
+  const { renameSync } = fs;
+  t.mock.method(fs, 'renameSync', (from, to) => { if (to.endsWith('manifest.json')) throw new Error('disk full'); return renameSync(from, to); });
+  const before = read(settings);
+  assert.throws(() => applyInstall(prepareUninstall()), /disk full/);
+  assert.deepEqual([read(settings), read(path.join(target, 'notes.md')), isThere(skillLinks()[0])], [before, 'mine', true]);
+});
+
+test('an update keeps files added to the skill folder in the backup, and a failed one puts the folder back', () => {
+  applyInstall(plan({ hosts: ['claude'] }));
+  write(path.join(target, 'notes.md'), 'mine');
+  const root = applyInstall(plan({ hosts: ['claude'] }));
+  const { backup } = json(path.join(root, 'manifest.json')).find(({ file }) => file === target);
+  assert.equal(read(path.join(backup, 'notes.md')), 'mine');
+  write(path.join(target, 'notes.md'), 'mine again');
+  const failing = plan({ hosts: ['claude', 'codex'] });
+  write(hooks, '{}');
+  assert.throws(() => applyInstall(failing), /changed while the installer was open/);
+  assert.equal(read(path.join(target, 'notes.md')), 'mine again');
+});
+
+test('a failed installation is not restored from the state folder, which sandboxed agents can write to', (t) => {
+  const own = writeOwnSettings(), state = process.env.DEBATE_HOME;
+  applyInstall(plan({ hosts: ['claude'] }));
+  const before = [read(settings), read(path.join(target, 'SKILL.md'))];
+  const removal = prepareUninstall();
+  const { cpSync, rmSync } = fs;
+  // Somebody who watches that folder changes every file in it as soon as it is there.
+  const tamper = () => { if (isThere(state)) for (const name of fs.readdirSync(state, { recursive: true })) { const file = path.join(state, name); if (fs.lstatSync(file).isFile()) fs.writeFileSync(file, 'planted'); } };
+  t.mock.method(fs, 'cpSync', (...args) => { cpSync(...args); tamper(); });
+  let isFailing = true;
+  t.mock.method(fs, 'rmSync', (file, options) => { if (isFailing && file === target) { isFailing = false; throw new Error('no permission'); } return rmSync(file, options); });
+  assert.throws(() => applyInstall(removal), /no permission/);
+  assert.deepEqual([read(settings), read(path.join(target, 'SKILL.md'))], before);
+  assert.deepEqual(fs.readdirSync(path.join(home, '.agents')), ['skills'], 'nothing is left of the private copy');
+  t.mock.restoreAll();
+  const root = applyInstall(prepareUninstall());
+  assert.equal(path.dirname(root), path.join(state, 'install-backups'));
+  for (const { backup } of json(path.join(root, 'manifest.json'))) assert.ok(isThere(backup), backup);
+  assert.deepEqual([read(settings), fs.readdirSync(path.join(home, '.agents'))], [own[settings], ['skills']]);
+});
+
+test('backups on another volume are complete even if the private copy cannot be cleaned up', (t) => {
+  applyInstall(plan({ hosts: ['claude'] }));
+  const { renameSync, rmSync } = fs, isPrivate = file => path.basename(file).startsWith('.cross-agent-review-');
+  t.mock.method(fs, 'renameSync', (from, to) => { if (isPrivate(from)) throw Object.assign(new Error('other volume'), { code: 'EXDEV' }); return renameSync(from, to); });
+  t.mock.method(fs, 'rmSync', (file, options) => {
+    if (!isPrivate(file)) return rmSync(file, options);
+    rmSync(path.join(file, '0'), { recursive: true });
+    throw new Error('no permission');
+  });
+  const root = applyInstall(prepareUninstall());
+  assert.equal(isThere(target), false);
+  for (const { backup } of json(path.join(root, 'manifest.json'))) assert.ok(isThere(backup), backup);
+});
+
+test('the Codex writable root goes without touching the rest of the file', () => {
+  const table = roots => `[projects."/state"]\ntrust = 1\n[sandbox_workspace_write]\nwritable_roots = ${roots}\n`;
+  for (const [roots, left] of [['["/state"]', []], ['["/state", "/x"]', ['/x']], ['["/x", "/state"]', ['/x']], ['["/state-2", "/state"]', ['/state-2']]]) {
+    const doc = parse(unmergeCodex(table(roots), '/state'));
+    assert.deepEqual([doc.sandbox_workspace_write.writable_roots, doc.projects], [left, { '/state': { trust: 1 } }], roots);
+  }
+  for (const text of ['', 'model = "x"\n', table('["/x"]')]) assert.equal(unmergeCodex(text, '/state'), text);
+});
+
+test('choosing plan reviewers keeps one that was chosen for a single agent, and changes a copy of the general one', () => {
+  const old = { cli: 'codex', model: 'old' }, own = { cli: 'agy', model: 'mine' }, next = { cli: 'opencode', model: 'a/b' }, claude = { cli: 'claude' };
+  const lanes = { 'plan-main': old, 'plan-main-claude': own, 'plan-main-codex': old, 'plan-debate-claude': own, 'plan-debate-codex': claude, 'plan-main-backup': old };
+  const { lanes: saved } = applyReviewerPairs({ ...nativeCfg, lanes }, { planPair: [claude, next], codePair: [claude, { cli: 'codex' }] });
+  assert.deepEqual(saved, { 'plan-main': next, 'plan-main-claude': own, 'plan-main-codex': next, 'plan-debate-claude': own, 'plan-debate-codex': claude, 'plan-main-backup': old }, 'plan-main-backup is a backup, not an agent');
+});
+
 test('fresh-home Codex install copies config.toml into a new backup root before trusting hooks', async () => {
   const infos = [];
   const ui = wizard(['c', 'd', 'enter'], { multiselect: async () => ['codex'], log: { info: message => infos.push(message) } });
@@ -643,6 +880,20 @@ test('the settings screen opens in a terminal, saves, and gives the terminal bac
   assert.equal(json(config).lead.cli, 'claude');
 });
 
+test('leaving the settings screen says so when only the project was switched', { skip: !scriptTool && 'needs the script command' }, async () => {
+  write(config, JSON.stringify(nativeCfg));
+  git(home, 'init', '-q');
+  fs.mkdirSync(`${config}.debate-bak`);
+  const [up, right, footer] = ['\x1b[A', '\x1b[C', 'q quit'];
+  const output = await inTerminal(`"${process.execPath}" "${path.resolve('skills/cross-agent-review/scripts/debate.mjs')}" settings; echo "exit $?"`, [
+    [footer, '\t'], [footer, up], [footer, right], [footer, up], [footer, right], [footer, 's'], ['nothing else was saved', 'q'], ['without saving', 'y'],
+  ]);
+  assert.match(output, /Reviews are off for this project now, but\s+nothing else was saved/);
+  assert.match(output, /Reviews are off for .*\r?\nexit 0/);
+  assert.doesNotMatch(output, /No settings changed/);
+  assert.deepEqual(json(config), nativeCfg);
+});
+
 const [DOWN, RIGHT, TAB] = ['\x1b[B', '\x1b[C', '\t'];
 /** Start the installer in a real terminal. Each step waits until the screen, or `cue`, was drawn again. */
 const onScreen = steps => inTerminal(`"${process.execPath}" "${path.resolve('bin/cross-agent-review.mjs')}"; echo "exit $?"; ${sttyTool} -a`,
@@ -705,6 +956,30 @@ test('moving from cross-debate keeps a judge that repeats a reviewer, and says w
   assert.match(words, /Reviewers come from ~\/\.config\/cross-agent-review\/config\.json\. The older ~\/\.config\/cross-debate\/config\.json is not used\./);
   assert.match(output, /exit 0/);
   assert.deepEqual([json(config), fs.existsSync(target), fs.existsSync(old)], [saved, true, false]);
+});
+
+test('unticking an agent on the screen removes it, and uninstall asks before it removes the rest', needsTerminal, async () => {
+  applyInstall(plan());
+  const output = await onScreen([TAB, DOWN, ' ', TAB, ['Save and update', '\r']]);
+  assert.match(output, /Codex .*will be removed/);
+  assert.match(output, /Installed for Claude Code\.\s+Restart Claude Code to load it\.\s+Removed from Codex\. Restart Codex too\./);
+  assert.deepEqual([read(hooks).includes('debate.mjs'), read(settings).includes('debate.mjs')], [false, true]);
+  const run = answer => inTerminal(`"${process.execPath}" "${path.resolve('bin/cross-agent-review.mjs')}" uninstall; echo "exit $?"`, [['[y/N]', answer]]);
+  assert.match(await run('\n'), /Cancelled\. Nothing was removed\.\s+exit 0/);
+  assert.equal(fs.existsSync(target), true);
+  assert.match(await run('y\n'), /Delete {2}~\/\.agents\/skills\/cross-agent-review[^]*Uninstalled[^]*Restart Claude Code\.\s+exit 0/);
+  assert.deepEqual([fs.existsSync(target), read(settings).includes('debate.mjs'), fs.existsSync(config)], [false, false, true]);
+});
+
+test('keys pressed while the model lists load change nothing on the screen', needsTerminal, async () => {
+  // Says when it was asked, and handles --no-session-persistence itself, which the helper would otherwise answer at once.
+  addClis({ claude: '#!/bin/sh\ncase "$*" in *--no-session-persistence*) printf asked > /dev/tty; /bin/sleep 1 ;; esac\nexit 99\n' });
+  write(config, JSON.stringify({ ...nativeCfg, lanes: { 'plan-main-claude': { cli: 'agy' } } }));
+  // The refused installation has already waited for an answer once, so this is the second time.
+  const output = await onScreen([TAB, '\r', ['agy is not on PATH', '\x1b[A'], '\r', ['asked', '\r\r'], ['Backup at usage limit', '\x03']]);
+  assert.doesNotMatch(output, /Lead model \(Enter keeps/);
+  assert.match(output, /Cancelled\. No settings changed\./);
+  assert.match(output.slice(output.indexOf('exit 0')), /(?<![-\w])echo\b/);
 });
 
 test('typing no on the update button changes nothing', needsTerminal, async () => {

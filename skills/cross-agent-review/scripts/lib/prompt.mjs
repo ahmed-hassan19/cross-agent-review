@@ -58,6 +58,15 @@ export function withRawMode(fn, stdin = process.stdin) {
   return within(true, () => fn(run => within(false, run)));
 }
 
+/** Run async `fn` while keys are neither shown nor kept for the next question. Ctrl-C still stops the program. */
+export async function ignoringKeys(fn, stdin = process.stdin) {
+  const onKeys = (keys) => { if (keys.includes('\x03')) { stdin.setRawMode(false); process.kill(process.pid, 'SIGINT'); } };
+  stdin.setRawMode(true);
+  // After an earlier pause, a listener alone does not start the stream again.
+  stdin.on('data', onKeys).resume();
+  try { return await fn(); } finally { stdin.off('data', onKeys); stdin.pause(); stdin.setRawMode(false); }
+}
+
 /** Print a question with optional numbered choices and default, then read one line. */
 export function terminalAsk(question, { choices = [], def = '' } = {}) {
   const list = choices.map((c, i) => `  ${i + 1}) ${c}\n`).join('');

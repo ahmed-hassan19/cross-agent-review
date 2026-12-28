@@ -128,11 +128,15 @@ export function probeWritable(home) {
     return null;
   } catch (e) { return `${home} is not writable: ${e.message}`; }
 }
-export function writeAtomic(file, data) {
+/** `beforeRename` runs when the data is written but not in place yet; if it throws, `file` stays as it is. */
+export function writeAtomic(file, data, beforeRename = () => {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
-  fs.writeFileSync(tmp, data, { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, data, { mode: 0o600 });
+    beforeRename();
+    fs.renameSync(tmp, file);
+  } catch (error) { fs.rmSync(tmp, { force: true }); throw error; }
 }
 export function readJson(file) { return JSON.parse(fs.readFileSync(file, 'utf8')); }
 export function readJsonIfExists(file) {
@@ -224,11 +228,25 @@ export function validateRunId(runId) {
 }
 export function runDir(home, runId) { return path.join(home, 'runs', validateRunId(runId)); }
 const MAX_REVIEW_MS = 6 * 3600_000; // far above any review timeout; an older record's pid may belong to another process by now
-/** The id of a run whose reviewers or judge are working right now, else null. */
+const markerDir = home => path.join(home, 'reviewing');
+const isReviewing = file => isPidAlive(Number(path.basename(file))) && Date.now() - fs.statSync(file).mtimeMs < MAX_REVIEW_MS;
+/** Mark this process as a review outside `runs`, so that nobody uninstalls the files it still has to load. Returns how to end that. */
+export function markReviewing(home) {
+  const dir = markerDir(home), file = path.join(dir, String(process.pid));
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // Sandboxed agents can write here, so a link must not lead this process, which has no sandbox, to files elsewhere.
+    if (!fs.lstatSync(dir).isDirectory()) return () => {};
+    writeAtomic(file, '');
+  } catch { return () => {}; /* a sandbox may keep this folder read-only, and the review itself does not need it */ }
+  return () => { try { if (fs.lstatSync(dir).isDirectory()) fs.rmSync(file, { force: true }); } catch { /* ignored once this process is gone */ } };
+}
+/** The id of a run whose reviewers or judge are working right now, or the process of another review, else null. */
 export function runningReview(home) {
-  let ids;
-  try { ids = fs.readdirSync(path.join(home, 'runs')); } catch { return null; }
-  return ids.find((id) => {
+  const entries = dir => { try { return fs.readdirSync(dir); } catch { return []; } };
+  const pid = entries(markerDir(home)).find(name => { try { return isReviewing(path.join(markerDir(home), name)); } catch { return false; } });
+  if (pid) return `in process ${pid}`;
+  return entries(path.join(home, 'runs')).find((id) => {
     let run;
     try { run = JSON.parse(fs.readFileSync(path.join(home, 'runs', id, 'run.json'), 'utf8')); } catch { return false; }
     return (run?.rounds ?? []).flatMap(round => [...(round.attempts ?? []), ...(round.judge?.attempts ?? [])])

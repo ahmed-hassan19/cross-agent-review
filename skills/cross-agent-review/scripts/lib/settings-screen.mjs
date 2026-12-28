@@ -25,7 +25,7 @@ const tilde = file => (file.startsWith(`${os.homedir()}/`) ? `~${file.slice(os.h
 
 /**
  * `project` is { path, enabled } or null outside Git. `agents` are the ones reviews are for. `installer` is what only the
- * installer shows: { version, isUpdate, hosts: [{ id, label, note, isAvailable, isKept }], notes: state => lines }.
+ * installer shows: { version, isUpdate, hosts: [{ id, label, note, isAvailable, isInstalled }], notes: state => lines }.
  */
 export function createState({ config, clis, catalogs = {}, apps = [], agents = [], project = null, installer = null }) {
   const state = { saved: config, config, clis, catalogs, apps, agents, filled: {}, project, reviewProject: project?.enabled,
@@ -143,10 +143,11 @@ function reviewerRows(state, role) {
   ];
 }
 
-const hostRows = ({ installer, agents }) => (installer?.hosts ?? []).map(({ id, label, note, isAvailable, isKept }) => ({
-  id: `host.${id}`, group: AGENTS, label, note, isCheck: true, isDisabled: !isAvailable, value: agents.includes(id), options: [true, false],
-  set: (current, isOn) => (isKept ? { ...current, message: `${plain(label)} is already set up. The setup guide says how to remove it.` } : withAgent(current, id, isOn)),
+const hostRows = ({ installer, agents }) => (installer?.hosts ?? []).map(({ id, label, note, isAvailable, isInstalled }) => ({
+  id: `host.${id}`, group: AGENTS, label, note: isInstalled && !agents.includes(id) ? 'will be removed' : note, isCheck: true, isDisabled: !isAvailable, value: agents.includes(id), options: [true, false],
+  set: (current, isOn) => withAgent(current, id, isOn),
 }));
+const removesAgent = ({ installer, agents }) => installer.hosts.some(({ id, isInstalled }) => isInstalled && !agents.includes(id));
 
 /** What the installer shows of a reviewer: which CLI, and for OpenCode the model, which has to be typed. */
 function shortReviewerRows(state, role) {
@@ -160,7 +161,7 @@ function shortReviewerRows(state, role) {
 function buttonRows(state) {
   const { installer } = state, press = done => current => ({ ...current, done });
   const buttons = installer ? [
-    ['save', !installer.isUpdate ? 'Install' : configChanged(state) ? 'Save and update' : 'Keep my settings and update', save],
+    ['save', !installer.isUpdate ? 'Install' : configChanged(state) || removesAgent(state) ? 'Save and update' : 'Keep my settings and update', save],
     ['details', 'Details', press('details')], ['quit', 'Cancel', press('quit')],
   ] : [['save', 'Save', save], ['quit', 'Quit', quit]];
   return buttons.map(([id, label, run]) => ({ id, label, press: run, isButton: true, options: [] }));
@@ -234,7 +235,7 @@ function repeatedByJudge(config) {
 
 /** Why the settings cannot be saved yet, as [message, the row to change], or null. */
 function problem({ config, saved, installer, agents }) {
-  if (installer && !agents.length) return ['Tick at least one agent first.', `host.${installer.hosts.find(host => host.isAvailable).id}`];
+  if (installer && !agents.length) return [`Tick at least one agent first.${installer.isUpdate ? ' To remove all of it, cancel and run: npx --yes cross-agent-review uninstall' : ''}`, `host.${installer.hosts.find(host => host.isAvailable).id}`];
   const { mode, lanes } = materializeConfig(config);
   const missing = rolesOf(mode).find(role => ROLE_LANES[role].some(lane => !lanes[lane]));
   if (missing) return [mode === 'single' ? 'Choose a reviewer first.' : `Choose a reviewer for ${ROLES[missing]} first.`, `${missing}.cli`];
