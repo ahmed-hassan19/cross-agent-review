@@ -69,7 +69,7 @@ Two reviewers are the default. `mode` changes that:
 ```
 
 A file with a `judge` or a `review-final` lane uses the judge unless `mode` says otherwise. Reviewers that a mode doesn't use can
-stay in the file for later. See [who decides](setup.md#who-decides) for what each mode does with plans, commits and pull requests.
+stay in the file for later. See [who decides](how-it-works.md#who-decides) for what each mode does with plans, commits and pull requests.
 
 ### Backup at a usage limit
 
@@ -95,7 +95,7 @@ To back up a single reviewer, put `fallbacks` on it. You can list up to five, tr
 }
 ```
 
-A timeout or a bad answer doesn't switch reviewers. [More about backups](setup.md#backups-in-detail).
+A timeout or a bad answer doesn't switch reviewers. [More about backups](how-it-works.md#backups-in-detail).
 
 ### Different reviewers for plans, code or one agent
 
@@ -152,7 +152,7 @@ Reviewers may check facts online, such as a library's documentation. On by defau
 ### `nativeReviewers`
 
 In T3 Code and Orca, your agent starts the reviewers itself, as threads or workers you can watch. Off by default, because they are
-[less isolated](setup.md#reviewers-you-can-watch).
+[less isolated](apps.md#reviewers-you-can-watch).
 
 ```json
 {
@@ -210,8 +210,12 @@ npx cross-agent-review off                      # no automatic reviews, commit o
 npx cross-agent-review scope git-gate disable   # only the commit and push checks off
 ```
 
-`on` and `scope git-gate enable` undo them. Both are saved in the project's local Git settings, as `debate.enabled` and
-`debate.gitGate`. A few unusual push commands [can still be blocked](setup.md#commit-and-push-checks).
+`on` and `scope git-gate enable` undo them, and `scope status` shows what is on. Finish or explicitly waive any active
+candidate before you turn reviews off. `off` covers the repository and its linked worktrees, but not separate clones. To run
+these from elsewhere, add `--cwd "/path/to/project"`. Folders outside Git are never reviewed automatically.
+
+The two switches are saved in the project's local Git settings, as `debate.enabled` and
+`debate.gitGate`. A few unusual push commands [can still be blocked](how-it-works.md#commit-and-push-checks).
 
 To turn everything off in all projects, create an empty file named `off` in `~/.local/share/debate`. Delete it to turn things back
 on.

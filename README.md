@@ -1,6 +1,6 @@
 <img src="docs/assets/hero.svg" width="960" alt="Cross-Agent Review. One model is not enough. AI coding agents check each other’s plans and code. Three rubber ducks show one review: the red Codex duck reviews and says a retry can charge twice, the yellow OpenCode duck challenges that and says it’s true and has no test, and the green Claude Code duck decides: it checks orders.py:142 and fixes it.">
 
-<p align="center">Works with <b>Claude Code</b>, <b>Codex</b> and <b>OpenCode</b> in the terminal, and with Claude Code in <a href="docs/setup.md#apps-t3-code-orca-and-others">T3 Code</a>. Cursor, Antigravity and Orca are experimental.</p>
+<p align="center">Works with <b>Claude Code</b>, <b>Codex</b> and <b>OpenCode</b> in the terminal, and with Claude Code in <a href="docs/apps.md">T3 Code</a>. Cursor, Antigravity and Orca are experimental.</p>
 
 ```sh
 npx cross-agent-review
@@ -95,7 +95,7 @@ Include a regression test.
 
 ---
 
-[Setup and removal](docs/setup.md) · [Configuration](docs/configuration.md) · [Hooks and recovery](skills/cross-agent-review/references/operations.md) · [Contribute](https://github.com/ahmed-hassan19/cross-agent-review/blob/main/CONTRIBUTING.md) · [MIT](LICENSE)
+[Setup and removal](docs/setup.md) · [How it works](docs/how-it-works.md) · [Configuration](docs/configuration.md) · [Hooks and recovery](skills/cross-agent-review/references/operations.md) · [Contribute](https://github.com/ahmed-hassan19/cross-agent-review/blob/main/CONTRIBUTING.md) · [MIT](LICENSE)
 
 <details>
 <summary>Credits and licenses</summary>
