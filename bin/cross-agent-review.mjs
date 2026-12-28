@@ -263,7 +263,9 @@ export function applyInstall(plan) {
       if (backup) {
         fs.mkdirSync(path.dirname(privateRoot), { recursive: true });
         fs.mkdirSync(privateRoot, { recursive: true, mode: 0o700 });
-        fs.cpSync(file, backup, { recursive: true, verbatimSymlinks: true });
+        // Node 22 cannot copy a link whose target is gone.
+        if (previous.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(file), backup, 'dir');
+        else fs.cpSync(file, backup, { recursive: true, verbatimSymlinks: true });
       }
       applied.push({ file, backup, previous });
       if (kind === 'text') writeAtomic(file, value);
