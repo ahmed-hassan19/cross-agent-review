@@ -39,6 +39,7 @@
     "bin/",
     "skills/cross-agent-review/",
     "docs/",
+    "!docs/assets/",
     "examples/"
   ],
   "engines": {
