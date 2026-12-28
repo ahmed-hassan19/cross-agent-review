@@ -5,7 +5,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { isDeepStrictEqual } from 'node:util';
 import {
   CLI, SEATS, OPTIONAL_CODE_FINAL_LANE,
   onPath, reviewerInstalled, planLaneNames, usage, parseArgs, debateHome, probeWritable,
@@ -182,12 +181,16 @@ function confirmAndWrite(file, before, after, write = (f, text) => fs.writeFileS
 
 // ---------- reviewer selection (shared with bin/cross-agent-review.mjs) ----------
 
-/** Build a native reviewer spec (`{ cli, model?, effort?|variant? }`). Same CLI preserves existing fallbacks. */
-export function buildReviewer({ base = {}, cli, model = 'default', dial = null, value = 'none' }) {
-  const spec = base?.cli === cli ? { ...base } : { cli };
-  if (model === 'default') delete spec.model; else spec.model = model;
-  if (dial) { if (value === 'none') delete spec[dial]; else spec[dial] = value; }
-  return spec;
+/** Build a native reviewer spec (`{ cli, model?, effort?|variant? }`). The fallbacks of `base` stay, because no question asks about them. */
+export function buildReviewer({ base, cli, model = 'default', dial = null, value = 'none' }) {
+  const spec = { cli };
+  if (model !== 'default') spec.model = model;
+  if (dial && value !== 'none') spec[dial] = value;
+  return keepFallbacks(spec, base);
+}
+function keepFallbacks(spec, ...olds) {
+  const old = olds.find(entry => entry?.fallbacks);
+  return old ? { ...spec, fallbacks: old.fallbacks } : spec;
 }
 
 function specError(spec) {
@@ -209,13 +212,14 @@ function defaultLabel(mode, available) {
 }
 
 function sameReviewerSpec(a, b) {
-  return Boolean(a && b) && a.cli === b.cli && (a.model ?? null) === (b.model ?? null)
+  return Boolean(a && b) && a.cli === b.cli && a.provider === b.provider && (a.model ?? null) === (b.model ?? null)
     && (a.effort ?? null) === (b.effort ?? null) && (a.variant ?? null) === (b.variant ?? null);
 }
 
 /**
  * Merge chosen reviewers (the Lead, then the Challenger if there is one) into a config, keeping everything unrelated. A
  * plan reviewer for one agent changes along only if it was the general one; another was chosen for that agent, so it stays.
+ * Each role and lane keeps its own fallbacks.
  */
 export function applyReviewerPairs(current, { planPair, codePair, judge = null }) {
   const next = { ...structuredClone(current || {}), version: CONFIG_VERSION };
@@ -223,10 +227,13 @@ export function applyReviewerPairs(current, { planPair, codePair, judge = null }
   codePair.forEach((code, i) => {
     const { key } = ROLES[i], [codeLane, planLane] = ROLE_LANES[key], plan = planPair[i];
     const general = lanes[planLane] ?? next[key];
-    next[key] = code;
-    delete lanes[codeLane];
-    if (sameReviewerSpec(plan, code)) delete lanes[planLane]; else lanes[planLane] = plan;
-    for (const name of SEATS.map(seat => `${planLane}-${seat}`)) if (lanes[name] && isDeepStrictEqual(lanes[name], general)) lanes[name] = plan;
+    next[key] = keepFallbacks(code, next[key]);
+    for (const [name, spec] of [[codeLane, code], [planLane, plan]]) {
+      const lane = keepFallbacks(spec, lanes[name]);
+      // A lane without fallbacks uses those of its role.
+      if (sameReviewerSpec(lane, next[key]) && !lane.fallbacks) delete lanes[name]; else lanes[name] = lane;
+    }
+    for (const name of SEATS.map(seat => `${planLane}-${seat}`)) if (sameReviewerSpec(lanes[name], general)) lanes[name] = keepFallbacks(plan, lanes[name]);
   });
   if (judge) { next.judge = judge; delete lanes[OPTIONAL_CODE_FINAL_LANE]; }
   if (Object.keys(lanes).length) next.lanes = lanes;
@@ -307,7 +314,7 @@ export async function defaultReviewers(ui, { available, current, mode = modeOf(c
 
 function judgeQuestion(config, available, taken = usedLanes(config).filter(Boolean)) {
   const free = available.find(cli => !taken.some(other => (other.cli ?? other.implementer) === cli));
-  return { role: ROLES[2], name: ROLES[2].name, available, catalogs: new Map(), initial: config.judge?.cli ?? free ?? available[0], known: materializeConfig(config).lanes[OPTIONAL_CODE_FINAL_LANE], base: config.judge, taken };
+  return { role: ROLES[2], name: ROLES[2].name, available, catalogs: new Map(), initial: config.judge?.cli ?? free ?? available[0], known: materializeConfig(config).lanes[OPTIONAL_CODE_FINAL_LANE], base: keepFallbacks({}, config.lanes?.[OPTIONAL_CODE_FINAL_LANE], config.judge), taken };
 }
 
 /** Shared interactive reviewer selection used by both `npx cross-agent-review` and `debate.mjs setup`. */
@@ -341,7 +348,7 @@ export async function chooseReviewers(ui, { available, current, agents = install
     for (const [i, role] of ROLES.slice(0, mode === 'single' ? 1 : 2).entries()) {
       pair.push(await askReviewer(ask, {
         role, name: `${stage === 'plan' ? 'Plan' : 'Code'} review · ${mode === 'single' ? 'Reviewer' : role.name}`, available, catalogs,
-        initial: initial[i]?.cli ?? available[i % available.length], known: lanes[ROLE_LANES[role.key][stage === 'plan' ? 1 : 0]], base: stage === 'code' ? current?.[role.key] : {},
+        initial: initial[i]?.cli ?? available[i % available.length], known: lanes[ROLE_LANES[role.key][stage === 'plan' ? 1 : 0]],
       }));
     }
     return pair;

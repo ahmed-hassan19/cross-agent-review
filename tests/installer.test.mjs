@@ -7,6 +7,7 @@ import { parse } from '@rainbowatcher/toml-edit-js';
 import { install, uninstall, prepareInstall, prepareUninstall, applyInstall, mergeCodex, unmergeCodex } from '../bin/cross-agent-review.mjs';
 import { applyReviewerPairs, hookEntries, chooseReviewers, defaultReviewers, proposeDefaultConfig, reviewerWarnings } from '../skills/cross-agent-review/scripts/setup.mjs';
 import { markReviewing, shellQuote, resetOpencodeMajor } from '../skills/cross-agent-review/scripts/lib/common.mjs';
+import { materializeConfig } from '../skills/cross-agent-review/scripts/lib/config.mjs';
 import { makeFakeBin } from './helpers/fake-cli.mjs';
 import { git, makeTmp } from './helpers/repo.mjs';
 
@@ -726,6 +727,53 @@ test('choosing plan reviewers keeps one that was chosen for a single agent, and 
   const lanes = { 'plan-main': old, 'plan-main-claude': own, 'plan-main-codex': old, 'plan-debate-claude': own, 'plan-debate-codex': claude, 'plan-main-backup': old };
   const { lanes: saved } = applyReviewerPairs({ ...nativeCfg, lanes }, { planPair: [claude, next], codePair: [claude, { cli: 'codex' }] });
   assert.deepEqual(saved, { 'plan-main': next, 'plan-main-claude': own, 'plan-main-codex': next, 'plan-debate-claude': own, 'plan-debate-codex': claude, 'plan-main-backup': old }, 'plan-main-backup is a backup, not an agent');
+});
+
+test('choosing reviewers through the questions keeps every backup, also with another CLI', async () => {
+  const [docs, plans, judges] = [[{ cli: 'opencode', model: 'a/docs' }], [{ cli: 'opencode', model: 'a/plans' }], [{ cli: 'opencode', model: 'a/judges' }]];
+  const current = { version: nativeCfg.version, mode: 'judge', lead: { cli: 'claude', fallbacks: docs }, challenger: { cli: 'codex', fallbacks: docs }, judge: { cli: 'claude', model: 'opus', fallbacks: judges } };
+  const backups = config => materializeConfig(config).settings.fallbackLanes;
+  const choose = (config, ...choices) => chooseReviewers({ isCancel: () => false, select: withMode(async () => choices.shift(), 'judge'), text: async ({ message }) => (message.includes('model') ? 'haiku' : '') },
+    { available: ['claude', 'codex', 'agy'], current: config, agents: ['claude'] });
+  const same = await choose(current, 'custom', 'claude', 'default', 'codex', 'default', 'same', 'claude', 'other');
+  assert.deepEqual(same, { ...current, judge: { ...current.judge, model: 'haiku' } });
+  const ownLanes = { ...current, lanes: { 'plan-debate': { cli: 'claude', fallbacks: plans }, 'plan-main': { cli: 'codex', fallbacks: [] }, 'review-debate': { cli: 'codex', fallbacks: plans } } };
+  for (const config of [current, ownLanes]) {
+    for (const code of [['same'], ['separate', 'claude', 'default', 'codex', 'default']]) {
+      const chosen = await choose(config, 'custom', 'codex', 'default', 'claude', 'default', ...code, 'agy', 'default');
+      assert.deepEqual([chosen.judge.cli, backups(chosen)], ['agy', backups(config)], code[0]);
+    }
+  }
+  const { judge, ...rest } = current;
+  for (const config of [{ ...rest, lanes: { 'review-final': judge } }, { ...current, lanes: { 'review-final': { cli: 'codex' } } }]) {
+    assert.deepEqual((await choose(config, 'custom', 'codex', 'default', 'claude', 'default', 'same', 'agy', 'default')).judge.fallbacks, judges);
+  }
+});
+
+test('new reviewers have the backups of the ones they replace, wherever those were set', () => {
+  const [a, b] = [[{ cli: 'opencode', model: 'x/a' }], [{ cli: 'opencode', model: 'x/b' }]], old = { cli: 'claude' };
+  const entries = [undefined, old, { ...old, fallbacks: [] }, { ...old, fallbacks: a }, { ...old, fallbacks: b }];
+  const defined = object => Object.fromEntries(Object.entries(object).filter(([, value]) => value));
+  // What each lane falls back to. A lane for one agent uses the shared one unless it has its own.
+  const chains = (config) => {
+    const { fallbackLanes = {} } = materializeConfig(config).settings;
+    return [fallbackLanes['review-main'], fallbackLanes['plan-debate'], fallbackLanes['plan-debate-claude'] ?? fallbackLanes['plan-debate']];
+  };
+  for (const lead of entries) for (const code of entries) for (const plan of entries) for (const agent of entries) for (const shared of [undefined, [], a]) {
+    const lanes = defined({ 'review-main': code, 'plan-debate': plan, 'plan-debate-claude': agent });
+    const config = defined({ version: nativeCfg.version, lead, lanes, fallbackLanes: shared && { 'plan-debate': shared } });
+    for (const chosen of [old, { cli: 'codex' }]) for (const chosenPlan of [chosen, { cli: 'agy' }]) {
+      const next = applyReviewerPairs(config, { planPair: [chosenPlan], codePair: [chosen] }), { lanes: used } = materializeConfig(next);
+      assert.deepEqual(chains(next), chains(config), JSON.stringify({ config, next }));
+      assert.deepEqual([used['review-main'].implementer, used['plan-debate'].implementer], [chosen.cli, chosenPlan.cli]);
+      for (const [name, lane] of Object.entries(lanes)) assert.deepEqual(next.lanes?.[name]?.fallbacks, lane.fallbacks, `${name} keeps its own list, also one like its role's`);
+    }
+  }
+  const choose = (config, model) => applyReviewerPairs(config, { planPair: [{ cli: 'codex', model }], codePair: [old] });
+  const copy = { ...old, fallbacks: a }, start = { version: nativeCfg.version, lead: copy, lanes: { 'plan-debate-claude': copy } };
+  assert.deepEqual(choose(choose(start, 'one'), 'two').lanes['plan-debate-claude'], { cli: 'codex', model: 'two', fallbacks: a }, 'a copy keeps following the general reviewer');
+  const native = provider => ({ cli: 'native', provider }), own = { version: nativeCfg.version, lead: native('codex'), lanes: { 'plan-debate-claude': native('claude') } };
+  assert.deepEqual(choose(own, 'one').lanes['plan-debate-claude'], native('claude'), 'another provider was chosen for that agent');
 });
 
 test('fresh-home Codex install copies config.toml into a new backup root before trusting hooks', async () => {
