@@ -70,7 +70,7 @@ test('packed skill installs outside the checkout and runs without npm dependenci
   for (const file of ['package.json', 'bin/cross-agent-review.mjs', 'LICENSE', 'skills/cross-agent-review/SKILL.md',
     'skills/cross-agent-review/LICENSE', 'skills/cross-agent-review/THIRD_PARTY_NOTICES.md']) assert.ok(paths.has(file), `missing ${file}`);
   for (const file of files(path.join(root, 'skills/cross-agent-review'))) assert.ok(paths.has(path.relative(root, file)), `not packed: ${file}`);
-  assert.ok([...paths].every(file => !/^(?:tests|scripts|compat|node_modules|\.git|\.github)\/|^CONTRIBUTING\.md$/.test(file)));
+  assert.ok([...paths].every(file => !/^(?:tests|scripts|compat|docs\/assets|node_modules|\.git|\.github)\/|^CONTRIBUTING\.md$/.test(file)));
   run('tar', ['-xzf', path.join(temp, packed.filename), '-C', temp], { env });
   const unpacked = path.join(temp, 'package');
   // npm ci uses the reviewed dependency graph and the cache populated by npm ci in the checkout.
@@ -103,7 +103,10 @@ test('packed skill installs outside the checkout and runs without npm dependenci
         continue;
       }
       if (/^(?:[a-z]+:|#)/i.test(href)) continue;
-      assert.ok(fs.existsSync(path.resolve(path.dirname(file), decodeURIComponent(href.split('#')[0]))), `${file}: broken link ${href}`);
+      const target = path.resolve(path.dirname(file), decodeURIComponent(href.split('#')[0]));
+      // The pictures are not packed: npm's page loads them from GitHub.
+      const isPicture = target.startsWith(path.join(unpacked, 'docs/assets') + path.sep);
+      assert.ok(fs.existsSync(isPicture ? path.join(root, path.relative(unpacked, target)) : target), `${file}: broken link ${href}`);
     }
   }
   const reviewer = '#!/bin/sh\ncase "$*" in app-server*|*--no-session-persistence*) ;; *) printf called > "$HOME/reviewer-called" ;; esac\nexit 99\n';
