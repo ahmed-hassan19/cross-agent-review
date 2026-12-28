@@ -1402,6 +1402,9 @@ export function spawnDetached(script, args, logPath, env) {
   return child.pid;
 }
 
+/** Wait in a detached worker until the command that started it has recorded its pid: a reviewer must not see that change. */
+export function waitForStart(home, runId) { withLock(path.join(runDir(home, runId), 'run.lock'), () => {}); }
+
 // ---------- usage ----------
 
 export function emptyUsage() { return { input: null, cacheRead: null, cacheWrite: null, output: null }; }

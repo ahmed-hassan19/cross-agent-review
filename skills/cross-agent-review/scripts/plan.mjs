@@ -11,7 +11,7 @@ import {
   RUN_SCHEMA, MAX_ROUNDS, SEATS, SESSION_RE, CLI, SKILL_DIR, cliCommand, usage, nowIso, printJson, isPidAlive,
   debateHome, ensureHome, requireWritableHome, writeAtomic, writeJson, createRun, loadRun, updateRun, runDir,
   loadSession, updateSession, validateSeat, sessionIdFor, sessionKey, validateRunId, resolveCwdArg, readPlanArg,
-  parseDuration, splitPlan, checkReceipt, renderWithBlock, runRelayAsync, spawnDetached, codexIsolationEnabled,
+  parseDuration, splitPlan, checkReceipt, renderWithBlock, runRelayAsync, spawnDetached, waitForStart, codexIsolationEnabled,
   addUsage, emptyUsage, planBaseLanes, planLaneNames, relocateResultPaths,
   repoIdentity, headSha, usageFromRelayDir, extractJson, validatePlanReview, validateVerdictDoc, verdictDeclaresChange, missedDeclaresChange,
   orchestratorUsageFromTranscript, upsertStatsRow, statsRowFromRun, statsCommand, parseArgs, loadLaneConfig, readSettings, planSessionReuseEnabled,
@@ -1214,8 +1214,7 @@ async function reviewCommand(flags) {
   const attempt = currentAttempt(round);
   if (flags.detach || native) {
     const logPath = path.join(runDir(home, run.runId), attempt.dir, 'worker.log');
-    const pid = spawnDetached(CLI, ['plan', '_worker', '--run', run.runId, '--round', String(round.round), '--attempt', String(attempt.attempt)], logPath);
-    setAttemptPid(home, run.runId, round.round, attempt.attempt, pid);
+    const pid = setAttemptPid(home, run.runId, round.round, attempt.attempt, () => spawnDetached(CLI, ['plan', '_worker', '--run', run.runId, '--round', String(round.round), '--attempt', String(attempt.attempt)], logPath));
     printJson(reviewDoc(loadRun(home, run.runId), { status: 'running', pid, wait: cliCommand(`plan wait --run ${run.runId} --max-wait 180s --compact`) }));
     return 0;
   }
@@ -1255,8 +1254,8 @@ async function judgeCommand(flags) {
   }
   const roundNo = currentRound(run).round;
   if (flags.detach || attempt.native) {
-    const pid = spawnDetached(CLI, ['plan', '_judge-worker', '--run', run.runId, '--round', String(roundNo), '--attempt', String(attempt.attempt)], path.join(runDir(home, run.runId), attempt.dir, 'worker.log'));
-    setJudgePid(home, run.runId, roundNo, attempt.attempt, pid);
+    const logPath = path.join(runDir(home, run.runId), attempt.dir, 'worker.log');
+    const pid = setJudgePid(home, run.runId, roundNo, attempt.attempt, () => spawnDetached(CLI, ['plan', '_judge-worker', '--run', run.runId, '--round', String(roundNo), '--attempt', String(attempt.attempt)], logPath));
     printJson(reviewDoc(loadRun(home, run.runId), { pid, wait: cliCommand(`plan wait --run ${run.runId} --max-wait 180s --compact`) }));
   } else {
     setJudgePid(home, run.runId, roundNo, attempt.attempt, process.pid);
@@ -1294,9 +1293,10 @@ function finishCommand(flags) {
   }
   return 0;
 }
-async function workerCommand(flags) {
-  const home = debateHome();
-  await runAttempt(home, validateRunId(flags.run), Number(flags.round), Number(flags.attempt));
+async function workerCommand(flags, run) {
+  const home = debateHome(), runId = validateRunId(flags.run);
+  waitForStart(home, runId);
+  await run(home, runId, Number(flags.round), Number(flags.attempt));
   return 0;
 }
 
@@ -1318,8 +1318,8 @@ export async function main(argv) {
     case 'verdict': return verdictCommand(flags);
     case 'finish': return finishCommand(flags);
     case 'stats': return statsCommand(flags, debateHome());
-    case '_worker': return workerCommand(flags);
-    case '_judge-worker': await runJudgeAttempt(debateHome(), validateRunId(flags.run), Number(flags.round), Number(flags.attempt)); return 0;
+    case '_worker': return workerCommand(flags, runAttempt);
+    case '_judge-worker': return workerCommand(flags, runJudgeAttempt);
     default: throw usage(`unknown command ${cmd}`);
   }
 }

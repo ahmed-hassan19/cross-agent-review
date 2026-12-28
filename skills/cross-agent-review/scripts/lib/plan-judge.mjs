@@ -149,12 +149,13 @@ export function judgeDoc(run) {
     agents: attempt?.agents ?? [], warnings: attempt?.warnings ?? [], artifacts: attempt ? path.join(runDir(debateHome(), run.runId), attempt.dir) : null };
 }
 
+/** Like `setAttemptPid`, for the judge. */
 export function setJudgePid(home, runId, roundNo, attemptNo, pid) {
-  return updateRun(home, runId, run => {
+  return judgeAttempt(updateRun(home, runId, run => {
     const at = judgeAttempt(run);
     if (current(run)?.round !== roundNo || at?.attempt !== attemptNo) throw usage('stale judge worker');
-    at.pid = pid; return run;
-  });
+    at.pid = typeof pid === 'function' ? pid() : pid; return run;
+  })).pid;
 }
 
 export function buildJudgeBrief(run, body) {
