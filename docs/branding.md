@@ -17,7 +17,7 @@ card, so compare the card with its alt text by eye.
 The lettering uses [Titan One](https://fonts.google.com/specimen/Titan+One) and
 [Nunito](https://fonts.google.com/specimen/Nunito), both under the
 [SIL Open Font License 1.1](https://openfontlicense.org). It is converted to outlines, so no font files are included.
-`settings.svg` uses the viewer's own monospace font.
+`settings.svg` uses the viewer's own monospace font. Its arrows are drawn shapes, because some fonts don't have them.
 
 The [MIT license](../LICENSE) covers the original artwork. Claude Code, Codex, OpenCode and other product names and logos belong
 to their respective owners.
