@@ -29,6 +29,15 @@ Keep each pull request focused. Describe the user-visible change and the checks 
 case for behavior changes. Do not include local `AGENTS.md`, `CLAUDE.md`, review transcripts, credentials,
 or generated archives.
 
+## Adding another app
+
+An app that only starts the CLIs needs nothing. If it has no plan mode, or gives agents a tool that pushes, add a row to
+`APPS` in `skills/cross-agent-review/scripts/lib/apps.mjs`. The reminder, the push check, the hook entries and the doctor output
+all come from that row.
+
+Recheck the tool list when an app updates. In T3 Code's source on 2026-12-22, `pull_request_create` was the only agent tool
+that pushes. `pull_request_merge` merges on GitHub, which cross-agent-review doesn't restrict in the shell either.
+
 ## Reporting a problem
 
 [Open an issue](https://github.com/ahmed-hassan19/cross-agent-review/issues) with your install command and version,
