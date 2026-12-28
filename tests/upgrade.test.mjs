@@ -231,6 +231,15 @@ test('Enter offers to keep the current reviewers, and keeps every reviewer setti
   assert.match(again.notes[''], /^Your current reviewers and other settings are kept\.$/m);
 });
 
+test('details call only what the old name left a removal from cross-debate', async () => {
+  installOld(['claude', 'codex']);
+  applyInstall(prepareInstall({ hosts: ['codex'], config: oldConfig, cwd: home }));
+  fs.symlinkSync(at('.agents/skills/cross-debate'), at('.claude/skills/cross-debate'), 'dir');
+  const { notes } = await upgradeWith({ keys: ['c', 'd', 'cancel'], hosts: ['claude'] });
+  assert.match(notes.Details, /\.codex\/skills\/cross-agent-review \(remove\)/);
+  assert.match(notes.Details, /\.claude\/skills\/cross-debate \(remove, from cross-debate\)/);
+});
+
 test('an upgrade without a settings file does not claim to keep reviewers', async () => {
   installOld(['claude']);
   fs.rmSync(legacyConfig);

@@ -311,6 +311,41 @@ test('the project row changes only the project, and a refusal saves nothing', ()
   fs.mkdirSync(gone);
   assert.throws(() => saveSettings(on(on(state, 'project', 'right'), 'web', 'right'), openSettings(), gone), /requires a Git worktree/);
   assert.equal(fs.readFileSync(config, 'utf8'), before);
+  fs.writeFileSync(`${config}.debate-bak`, 'an earlier one');
+  assert.throws(() => saveSettings(on(on(state, 'project', 'right'), 'web', 'right'), openSettings(), gone), /requires a Git worktree/);
+  assert.equal(fs.readFileSync(`${config}.debate-bak`, 'utf8'), 'an earlier one', 'the backup is still the one from the last save');
+  const dotfiles = path.join(home, 'dotfiles.json');
+  fs.renameSync(config, dotfiles);
+  fs.symlinkSync(dotfiles, config);
+  assert.throws(() => saveSettings(on(on(state, 'project', 'right'), 'web', 'right'), openSettings(), gone), /requires a Git worktree/);
+  assert.equal(fs.readlinkSync(config), dotfiles);
+  assert.deepEqual(fs.readdirSync(path.dirname(config)).sort(), ['config.json', 'config.json.debate-bak'], 'no unfinished file is left');
+  fs.rmSync(config);
+  assert.throws(() => saveSettings(on(on(state, 'project', 'right'), 'web', 'right'), openSettings(), gone), /requires a Git worktree/);
+  assert.equal(fs.existsSync(config), false, 'nor is a file left behind that was not there');
+});
+
+for (const from of ['the new file', 'the old one']) test(`a save during the project switch is not overwritten, with settings from ${from}`, () => {
+  if (from === 'the new file') writeConfig(pair); else { writeConfig({ ...pair, version: 'cross-debate.config.v1' }, path.join(home, '.config/cross-debate/config.json')); fs.mkdirSync(path.dirname(config), { recursive: true }); }
+  const cwd = project(), opened = openSettings(), other = JSON.stringify({ ...pair, lead: { cli: 'codex' } });
+  const state = open(opened.config, { project: { path: cwd, enabled: true } });
+  // The switch asks Git about the folder first, which is when the other save happens.
+  const program = path.join(home, 'bin/git'), real = fs.realpathSync(program);
+  fs.rmSync(program);
+  fs.writeFileSync(program, `#!/bin/sh\nprintf '%s' '${other}' > '${config}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  assert.throws(() => saveSettings(on(on(state, 'project', 'right'), 'web', 'right'), opened, cwd), /Reviews are off for this project now, but nothing else was saved: the settings file changed meanwhile/);
+  assert.equal(fs.readFileSync(config, 'utf8'), other);
+  assert.equal(repositoryScope(cwd).enabled, false);
+});
+
+test('settings that cannot be written do not switch the project', { skip: process.getuid?.() === 0 && 'root can write anywhere' }, () => {
+  writeConfig(pair);
+  const cwd = project(), opened = openSettings();
+  const state = open(opened.config, { project: { path: cwd, enabled: true } });
+  fs.chmodSync(path.dirname(config), 0o500);
+  try { assert.throws(() => saveSettings(on(on(state, 'project', 'right'), 'web', 'right'), opened, cwd), /EACCES/); }
+  finally { fs.chmodSync(path.dirname(config), 0o700); }
+  assert.equal(repositoryScope(cwd).configured, null);
 });
 
 test('settings needs a terminal, and falls back to questions where keys cannot be read', () => {

@@ -316,7 +316,7 @@ export function loadGlobalConfig(file = activeConfigPath()) {
   };
 }
 
-export function writeConfigAtomic(targetPath, document) {
+export function writeConfigAtomic(targetPath, document, beforeRename = () => {}) {
   const parsed = parseConfigDocument(JSON.stringify(document), 'write payload');
   if (!parsed.ok) throw new Error(parsed.error);
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
@@ -324,6 +324,7 @@ export function writeConfigAtomic(targetPath, document) {
   const raw = `${JSON.stringify(parsed.document, null, 2)}\n`;
   try {
     fs.writeFileSync(tmp, raw, 'utf8');
+    beforeRename();
     fs.renameSync(tmp, targetPath);
   } catch (error) {
     try { fs.rmSync(tmp, { force: true }); } catch { /* best-effort */ }

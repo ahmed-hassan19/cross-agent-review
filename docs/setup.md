@@ -19,7 +19,7 @@ in `~/.config/cross-agent-review/config.json`; the screen says where they apply.
 command asks questions instead.
 
 Rerun `npx --yes cross-agent-review` to update. It starts on **Keep my settings and update**, so Enter is enough. To add an
-agent, tick it there first. Use `--version` to see both the installer and installed skill versions.
+agent, tick it there first; to remove one, untick it. Use `--version` to see both the installer and installed skill versions.
 
 ```sh
 npx --yes cross-agent-review off            # no automatic reviews in this project
@@ -40,8 +40,8 @@ writable root; it does not parse TOML.
 `npx --yes cross-agent-review stats --since 30d` shows statistics of your reviews on this computer. Its `gates` section counts
 how often an automatic check denied or blocked something, by plan or code, hook event and reason.
 
-Finish or explicitly waive any active candidate before turning reviews off. For complete removal, follow the
-[removal steps](../skills/cross-agent-review/references/operations.md#removal), preserving unrelated settings.
+Finish or explicitly waive any active candidate before turning reviews off. To remove everything, run
+`npx --yes cross-agent-review uninstall`. It lists the files first, and keeps your settings and review history. [What it changes, and how to do it by hand](../skills/cross-agent-review/references/operations.md#removal).
 
 ## How a review runs
 

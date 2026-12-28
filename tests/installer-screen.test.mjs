@@ -4,7 +4,7 @@ import { createState, enterText, expand, render, settingsRows, update } from '..
 
 const version = 'cross-agent-review.config.v1';
 const pair = { version, lead: { cli: 'claude', effort: 'high' }, challenger: { cli: 'codex' } };
-const host = (id, label, extra = {}) => ({ id, label, note: 'automatic reviews', isAvailable: true, isKept: false, ...extra });
+const host = (id, label, extra = {}) => ({ id, label, note: 'automatic reviews', isAvailable: true, isInstalled: false, ...extra });
 const hosts = [host('claude', 'Claude Code'), host('codex', 'Codex'), host('opencode', 'OpenCode', { isAvailable: false, note: 'not installed' }),
   host('cursor', 'Cursor (experimental)', { note: 'settings found, but not the program' }), host('agy', 'Antigravity (experimental)'), host('other', 'Another agent', { note: 'reviews when you ask' })];
 const open = ({ config = { version }, clis = ['claude', 'codex'], agents = ['claude', 'codex'], isUpdate = false, list = hosts } = {}) =>
@@ -61,11 +61,15 @@ test('Space ticks an agent, one that is not installed is skipped, and none ticke
   assert.deepEqual([none.done, none.message, rowAt(none)], [null, 'Tick at least one agent first.', 'host.claude']);
 });
 
-test('an agent that is set up stays ticked', () => {
-  const list = hosts.map(entry => ({ ...entry, isKept: entry.id === 'claude' }));
-  const state = on(open({ list, config: pair, isUpdate: true }), 'host.claude', ' ');
-  assert.deepEqual(state.agents, ['claude', 'codex']);
-  assert.match(state.message, /Claude Code is already set up/);
+test('unticking an agent that is set up says that it will be removed, and none left points to uninstall', () => {
+  const list = hosts.map(entry => ({ ...entry, isInstalled: ['claude', 'codex'].includes(entry.id) }));
+  const updating = open({ list, config: pair, isUpdate: true });
+  const without = on(updating, 'host.codex', ' ');
+  assert.match(text(without), /\[ \] Codex +will be removed\n/);
+  assert.match(text(without), /\[ Save and update \]/);
+  assert.match(text(on(without, 'host.codex', ' ')), /\[x\] Codex +automatic reviews\n[^]*\[ Keep my settings and update \]/);
+  assert.match(text(open()), /\[ \] Cursor \(experimental\) +settings found/, 'one that was never set up has nothing to remove');
+  assert.match(on(on(without, 'host.claude', ' '), 'save', 'enter').message, /Tick at least one agent first\..* cross-agent-review uninstall$/);
 });
 
 test('the number of reviewers comes first, each choice with what it is for, and decides which reviewers follow', () => {

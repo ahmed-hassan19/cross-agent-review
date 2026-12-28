@@ -9,13 +9,13 @@ import { spawnSync } from 'node:child_process';
 import { initSync, parse, edit } from '@rainbowatcher/toml-edit-js';
 import {
   HOST_LABELS, REVIEWER_LABELS, ROLES_NOTE as rolesNote, hostHomes, hostSkillDir,
-  hookEntries, mergeHooks, opencodePlugin, chooseMode, chooseReviewers, defaultReviewers, hasOnlyNativeReviewers, reviewerReadiness, reviewerWarnings,
-  LEGACY_NAME, hasLegacyHooks, marker, installedHosts, hostsWithProgram, hookedHosts,
+  hookEntries, mergeHooks, removeHooks, opencodePlugin, chooseMode, chooseReviewers, defaultReviewers, hasOnlyNativeReviewers, reviewerReadiness, reviewerWarnings,
+  LEGACY_NAME, hasLegacyHooks, isGeneratedPlugin, installedHosts, hostsWithProgram, hookedHosts,
 } from '../skills/cross-agent-review/scripts/setup.mjs';
 import { SKILL_DIR, debateHome, planLaneNames, repositoryScope, writeAtomic, skillVersion, runningReview, automationOff, onPath, opencodeHasSessionHooks, OPENCODE_SESSION_HOOKS_MIN } from '../skills/cross-agent-review/scripts/lib/common.mjs';
 import { CONFIG_VERSION, REVIEWER_CLIS as reviewerCLIs, ROLE_LANES, rolesOf, globalConfigPath, activeConfigPath, legacyConfigPath, materializeConfig, parseConfigDocument } from '../skills/cross-agent-review/scripts/lib/config.mjs';
 import { trustCodexHooks } from '../skills/cross-agent-review/scripts/lib/codex-hooks.mjs';
-import { createPrompt } from '../skills/cross-agent-review/scripts/lib/prompt.mjs';
+import { createPrompt, ignoringKeys } from '../skills/cross-agent-review/scripts/lib/prompt.mjs';
 import { createState, expand, laneNotes, runScreen } from '../skills/cross-agent-review/scripts/lib/settings-screen.mjs';
 import { screenChoices } from '../skills/cross-agent-review/scripts/settings.mjs';
 
@@ -58,24 +58,40 @@ export function mergeCodex(text, home) {
   return text;
 }
 
+/** The counterpart: takes `home` out of the writable roots, with its comments and layout intact where that is possible. */
+export function unmergeCodex(text, home) {
+  initSync();
+  const roots = parse(text).sandbox_workspace_write?.writable_roots;
+  if (!Array.isArray(roots) || !roots.includes(home)) return text;
+  const wanted = parse(text), quoted = JSON.stringify(home).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  wanted.sandbox_workspace_write.writable_roots = roots.filter(root => root !== home);
+  const cut = text.replace(new RegExp(`\\s*${quoted}(?:\\s*,)?`), '');
+  try { if (isDeepStrictEqual(parse(cut), wanted)) return cut; } catch { /* the path was somewhere else first */ }
+  return edit(text, 'sandbox_workspace_write.writable_roots', wanted.sandbox_workspace_write.writable_roots);
+}
+
 function validateHooks(doc, file) {
   if (!object(doc) || (doc.hooks !== undefined && !object(doc.hooks))) throw new Error(`${file}: expected a settings object with a hooks object`);
   for (const groups of Object.values(doc.hooks || {})) {
     if (!Array.isArray(groups) || groups.some(g => !object(g) || (g.hooks !== undefined && (!Array.isArray(g.hooks) || g.hooks.some(h => !object(h)))))) {
-      throw new Error(`${file}: invalid hook entries; fix them before installing`);
+      throw new Error(`${file}: invalid hook entries; fix them first`);
     }
   }
   if (doc.permissions !== undefined && (!object(doc.permissions) || (doc.permissions.allow !== undefined && !Array.isArray(doc.permissions.allow)))) {
     throw new Error(`${file}: invalid permissions`);
   }
 }
+/** A link to where we install, also when that folder is already gone. */
+function isOurLink(file) {
+  if (!stat(file)?.isSymbolicLink()) return false;
+  const to = path.resolve(path.dirname(file), fs.readlinkSync(file));
+  return [installDir(), legacyInstallDir()].some(dir => slot(dir) === slot(to));
+}
 function ownedSkill(file) {
-  return /^name: (?:cross-agent-review|cross-debate|debate)$/m.test(read(path.join(file, 'SKILL.md')))
+  return isOurLink(file) || /^name: (?:cross-agent-review|cross-debate|debate)$/m.test(read(path.join(file, 'SKILL.md')))
     && fs.existsSync(path.join(file, 'scripts', 'debate.mjs'))
     && read(path.join(file, 'scripts', 'lib', 'common.mjs')).includes("'debate.run.v1'");
 }
-
-const isGeneratedPlugin = text => text.includes(marker('opencode'));
 
 /**
  * What an installation from before 1.0 left on one host: the hook file that still runs the old folder, and the host's own
@@ -93,35 +109,84 @@ function legacyParts(host) {
 }
 function refuseDuringReview() {
   const id = runningReview(debateHome());
-  if (id) throw new Error(`Review ${id} is still running from the old installation. Wait for it to finish, then rerun the installer.`);
+  if (id) throw new Error(`Review ${id} is still running. Wait for it to finish, then try again.`);
 }
 
 function parseHooks(text, file) {
   try { return JSON.parse(text); } catch (error) { throw new Error(`${file} is not valid JSON (${error.message})`); }
 }
 
-/** Build every file change before the single Apply prompt. No discovery command writes to agent homes. */
-export function prepareInstall({ hosts, config, configBefore, cwd = process.cwd() }) {
-  if (!hosts.length || hosts.some(host => !Object.hasOwn(labels, host))) throw new Error('Choose a supported host');
-  const parsed = parseConfigDocument(json(config));
-  if (!parsed.ok) throw new Error(parsed.error);
-  const target = installDir();
-  const homes = hostHomes();
+/** Collects file changes in order, and refuses to touch a file that is not ours. */
+function changeList() {
   const changes = [];
-  let codexCommands = null;
-  let codexHooksChanged = false;
   const add = (file, kind, value) => {
     if (changes.some(change => slot(change.file) === slot(file))) return false;
     const previous = stat(file);
     const isOurs = () => (kind === 'remove' && previous.isFile() ? isGeneratedPlugin(read(file)) : ownedSkill(file));
     if (kind !== 'text' && previous && !isOurs()) throw new Error(`${file} already exists and is not a recognized cross-agent-review installation; move it aside first`);
-    if (kind === 'text' && previous && !previous.isFile()) throw new Error(`${file} is not a regular file; resolve it before installing`);
+    if (kind === 'text' && previous && !previous.isFile()) throw new Error(`${file} is not a regular file; resolve it first`);
     const before = kind === 'text' ? read(file) : null;
     if (kind === 'text' && before === value) return false;
     if (kind === 'link' && previous?.isSymbolicLink() && path.resolve(path.dirname(file), fs.readlinkSync(file)) === value) return false;
     changes.push({ file, kind, value, before, previous });
     return true;
   };
+  return { changes, add };
+}
+const forHost = (host, run) => { try { run(); } catch (error) { throw Object.assign(new Error(`${plainLabel(host)}: ${error.message}`), { host }); } };
+
+/** Claude Code may be told to run the skill by its link, its folder, or where that folder really is. */
+const allowRules = catalog => [...new Set([catalog, installDir(), slot(installDir())])].map(dir => `Bash(node ${JSON.stringify(path.join(dir, 'scripts', 'debate.mjs'))}:*)`);
+
+/** Take one agent's hooks, permissions and own skill entry away. `kept` are agents that may use the same skill folder. */
+function removeHost(add, host, kept = []) {
+  const catalog = hostSkillDir(host), { file } = hookEntries(host, path.join(catalog, 'scripts', 'debate.mjs')), before = read(file);
+  const hasHooks = hookedHosts(path.join(installDir(), 'scripts', 'debate.mjs')).includes(host);
+  if (host === 'opencode') { if (isGeneratedPlugin(before)) add(file, 'remove'); }
+  else if (before.includes('debate.mjs')) {
+    const doc = parseHooks(before, file);
+    validateHooks(doc, file);
+    // These also have the real path of a skill that was linked by hand.
+    const allow = [catalog, path.join(path.dirname(catalog), LEGACY_NAME), installDir(), legacyInstallDir()].flatMap(dir => hookEntries(host, path.join(dir, 'scripts', 'debate.mjs')).allow ?? []);
+    const without = removeHooks(host, doc, allow);
+    if (!isDeepStrictEqual(without, doc)) add(file, 'text', json(without));
+  }
+  // Without our hooks, a writable root for the review history is not ours either.
+  if (host === 'codex' && hasHooks) {
+    const toml = path.join(hostHomes().codex, 'config.toml'), config = read(toml), without = unmergeCodex(config, debateHome());
+    if (without !== config) add(toml, 'text', without);
+  }
+  const isShared = [installDir(), ...kept.map(hostSkillDir)].some(dir => slot(dir) === slot(catalog));
+  if (!isShared && ownedSkill(catalog)) add(catalog, 'remove');
+}
+
+/** Everything that installing added. Settings, review history and backups stay. */
+export function prepareUninstall() {
+  refuseDuringReview();
+  const { changes, add } = changeList();
+  for (const host of Object.keys(HOST_LABELS)) forHost(host, () => {
+    removeHost(add, host);
+    const { entry } = legacyParts(host);
+    if (entry) add(entry, 'remove');
+  });
+  // The hooks run from these folders, so they go last.
+  for (const dir of [installDir(), legacyInstallDir()]) if (ownedSkill(dir)) add(dir, 'remove');
+  return { changes, isUninstall: true };
+}
+
+/**
+ * Build every file change before the single Apply prompt. No discovery command writes to agent homes. `removed` are the
+ * agents that were set up and no longer should be.
+ */
+export function prepareInstall({ hosts, removed = [], config, configBefore, cwd = process.cwd() }) {
+  if (!hosts.length || hosts.some(host => !Object.hasOwn(labels, host))) throw new Error('Choose a supported host');
+  const parsed = parseConfigDocument(json(config));
+  if (!parsed.ok) throw new Error(parsed.error);
+  const target = installDir();
+  const homes = hostHomes();
+  const { changes, add } = changeList();
+  let codexCommands = null;
+  let codexHooksChanged = false;
   if (configBefore !== undefined && read(activeConfigPath()) !== configBefore) throw new Error('Reviewer settings changed while the installer was open; rerun to review them.');
   add(target, 'copy', SKILL_DIR);
   add(globalConfigPath(), 'text', json(parsed.document));
@@ -130,8 +195,7 @@ export function prepareInstall({ hosts, config, configBefore, cwd = process.cwd(
     if (slot(catalog) !== slot(target)) add(catalog, 'link', target);
     const cli = path.join(catalog, 'scripts', 'debate.mjs');
     const entries = hookEntries(host, cli);
-    if (entries.allow) entries.allow = [...new Set([cli, path.join(target, 'scripts', 'debate.mjs'), path.join(slot(target), 'scripts', 'debate.mjs')])]
-      .map(file => `Bash(node ${JSON.stringify(file)}:*)`);
+    if (entries.allow) entries.allow = allowRules(catalog);
     const before = read(entries.file);
     if (host === 'opencode') {
       if (before && !isGeneratedPlugin(before)) throw new Error(`${entries.file} is not a generated cross-agent-review plugin`);
@@ -148,28 +212,44 @@ export function prepareInstall({ hosts, config, configBefore, cwd = process.cwd(
       add(file, 'text', mergeCodex(read(file), debateHome()));
     }
   };
-  for (const host of hosts.filter(name => name !== 'other')) {
-    try { addHost(host); } catch (error) { throw Object.assign(new Error(`${plainLabel(host)}: ${error.message}`), { host }); }
-  }
+  for (const host of hosts.filter(name => name !== 'other')) forHost(host, () => addHost(host));
+  for (const host of removed) forHost(host, () => removeHost(add, host, hosts));
   // Everything from before 1.0 goes after the new files are in place, and the folder that old hooks run from goes last.
-  const legacy = Object.keys(HOST_LABELS).map(host => ({ host, ...legacyParts(host) }));
+  const legacy = Object.keys(HOST_LABELS).map(host => ({ host, ...legacyParts(host) })), beforeLegacy = changes.length;
   for (const { host, hooks } of legacy.filter(part => part.hooks && !hosts.includes(part.host))) {
     if (host === 'opencode') add(hooks, 'remove');
     else add(hooks, 'text', json(mergeHooks(host, parseHooks(read(hooks), hooks), { events: {} })));
   }
   for (const { entry } of legacy) if (entry) add(entry, 'remove');
-  if (ownedSkill(legacyInstallDir())) add(legacyInstallDir(), 'remove');
-  const movesFromOldName = changes.some(change => change.kind === 'remove') || legacy.some(({ hooks }) => hooks);
+  const hasLegacyFolder = ownedSkill(legacyInstallDir());
+  if (hasLegacyFolder) add(legacyInstallDir(), 'remove');
+  const movesFromOldName = hasLegacyFolder || legacy.some(({ hooks, entry }) => hooks || entry);
   if (movesFromOldName) refuseDuringReview();
-  return { changes, cwd, target, configBefore, codexCommands, codexHooksChanged, movesFromOldName, leftAlone: legacy.flatMap(({ foreign }) => foreign ?? []),
+  return { changes, fromOldName: changes.slice(beforeLegacy), removed, cwd, target, configBefore, codexCommands, codexHooksChanged, movesFromOldName, leftAlone: legacy.flatMap(({ foreign }) => foreign ?? []),
     movedHosts: legacy.filter(({ hooks, entry }) => hooks || entry).map(({ host }) => host) };
 }
 
-/** Back up user settings/config (never the owned skill dir or symlink referents); restore files if applying fails. */
+/** A leftover copy does no harm, while failing here would report that a finished change did not happen, or hide why it did not. */
+const discard = dir => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* see above */ } };
+/** Move a folder, also to another volume. */
+function moveDir(from, to) {
+  fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 });
+  try { fs.renameSync(from, to); } catch (error) {
+    if (error.code !== 'EXDEV') throw error;
+    fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true });
+    discard(from);
+  }
+}
+
+/**
+ * Back up everything that is replaced or removed, a symlink as the link itself; restore it if applying fails. Sandboxed
+ * agents can write to the state folder, so the backups only go there when nothing has to be restored from them any more.
+ */
 export function applyInstall(plan) {
   if (plan.configBefore !== undefined && read(activeConfigPath()) !== plan.configBefore) throw new Error('Reviewer settings changed while the installer was open; rerun to review them.');
-  if (plan.movesFromOldName) refuseDuringReview();
-  const backupRoot = path.join(debateHome(), 'install-backups', randomUUID());
+  if (plan.movesFromOldName || plan.isUninstall) refuseDuringReview();
+  const id = randomUUID(), backupRoot = path.join(debateHome(), 'install-backups', id);
+  const privateRoot = path.join(os.homedir(), '.agents', `.cross-agent-review-${id}`);
   const applied = [];
   try {
     for (const change of plan.changes) {
@@ -178,12 +258,14 @@ export function applyInstall(plan) {
       if (current?.ino !== previous?.ino || current?.mtimeMs !== previous?.mtimeMs || (kind === 'text' && read(file) !== before)) {
         throw new Error(`${file} changed while the installer was open; rerun to review the new settings`);
       }
-      const shouldBackup = Boolean(previous) && kind !== 'copy';
-      const backup = shouldBackup ? path.join(backupRoot, String(applied.length)) : null;
+      const backup = previous ? path.join(privateRoot, String(applied.length)) : null;
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      if (shouldBackup) {
-        fs.mkdirSync(backupRoot, { recursive: true, mode: 0o700 });
-        fs.cpSync(file, backup, { recursive: true, verbatimSymlinks: true });
+      if (backup) {
+        fs.mkdirSync(path.dirname(privateRoot), { recursive: true });
+        fs.mkdirSync(privateRoot, { recursive: true, mode: 0o700 });
+        // Node 22 cannot copy a link whose target is gone.
+        if (previous.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(file), backup, 'dir');
+        else fs.cpSync(file, backup, { recursive: true, verbatimSymlinks: true });
       }
       applied.push({ file, backup, previous });
       if (kind === 'text') writeAtomic(file, value);
@@ -197,23 +279,23 @@ export function applyInstall(plan) {
         }
       }
     }
+    const backedUp = applied.filter(({ backup }) => Boolean(backup));
+    if (!backedUp.length) return null;
+    writeAtomic(path.join(privateRoot, 'manifest.json'), json(backedUp.map(({ file, backup }) => ({ file, backup: path.join(backupRoot, path.basename(backup)) }))));
+    moveDir(privateRoot, backupRoot);
+    return backupRoot;
   } catch (error) {
+    let isRestored = true;
     for (const { file, backup, previous } of applied.reverse()) {
       try {
-        if (!backup && previous) continue;
         fs.rmSync(file, { recursive: true, force: true });
-        if (previous?.isSymbolicLink() && backup) fs.symlinkSync(fs.readlinkSync(backup), file, 'dir');
-        else if (previous && backup) fs.cpSync(backup, file, { recursive: true, verbatimSymlinks: true });
-      } catch (restore) { error.message += `\nRestore ${file} from ${backup}: ${restore.message}`; }
+        if (previous?.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(backup), file, 'dir');
+        else if (previous) fs.cpSync(backup, file, { recursive: true, verbatimSymlinks: true });
+      } catch (restore) { isRestored = false; error.message += `\nRestore ${file} from ${backup}: ${restore.message}`; }
     }
+    if (isRestored) discard(privateRoot);
     throw error;
   }
-  const backedUp = applied.filter(({ backup }) => Boolean(backup));
-  if (backedUp.length && fs.existsSync(backupRoot)) {
-    writeAtomic(path.join(backupRoot, 'manifest.json'), json(backedUp.map(({ file, backup }) => ({ file, backup }))));
-    return backupRoot;
-  }
-  return null;
 }
 
 /** Codex writes trust outside applyInstall's backup window, so copy config.toml into the backup root first. */
@@ -223,7 +305,7 @@ export function backupCodexConfig(backupRoot) {
   const root = backupRoot ?? path.join(debateHome(), 'install-backups', randomUUID());
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   const backup = path.join(root, 'config.toml.pre-trust');
-  fs.copyFileSync(file, backup);
+  fs.copyFileSync(file, backup, fs.constants.COPYFILE_EXCL);
   const manifest = path.join(root, 'manifest.json');
   writeAtomic(manifest, json([...(stat(manifest) ? JSON.parse(read(manifest)) : []), { file, backup }]));
   return root;
@@ -249,9 +331,9 @@ function screenHosts(hooked) {
   const withProgram = hostsWithProgram(), found = installedHosts();
   return Object.entries(labels).map(([id, label]) => {
     if (id === 'other') return { id, label: 'Another agent', note: 'reviews when you ask', isAvailable: true };
-    const isKept = hooked.includes(id) && !legacyParts(id).hooks, isAvailable = isKept || found.includes(id) || hooked.includes(id);
+    const isInstalled = hooked.includes(id), isAvailable = isInstalled || found.includes(id);
     const gets = !isAvailable ? 'not installed' : !withProgram.includes(id) ? 'settings found, but not the program' : isGitGateOnly(id) ? 'reviews when you ask, and Git checks' : 'automatic reviews';
-    return { id, label, note: gets, isAvailable, isKept };
+    return { id, label, note: gets, isAvailable, isInstalled };
   });
 }
 
@@ -281,15 +363,15 @@ async function installOnScreen(ui, { available, current, before, configBefore, c
     installer: { version, isUpdate, hosts: screenHosts(hooked), notes: screenNotes({ before, isMove }) },
   });
   for (;;) {
-    state = runScreen(state, ({ agents, config }) => { plan = prepareInstall({ hosts: agents, config, configBefore, cwd }); });
+    state = runScreen(state, ({ agents, config }) => { plan = prepareInstall({ hosts: agents, removed: hooked.filter(host => !agents.includes(host)), config, configBefore, cwd }); });
     if (!state) throw new Error('cancelled');
-    if (state.done === 'expand') state = expand(state, await screenChoices(available));
+    if (state.done === 'expand') state = expand(state, await ignoringKeys(() => screenChoices(available)));
     else if (state.done === 'details') {
       ui.note(details({ plan, scope }), 'Details');
       if (ui.isCancel(await ui.key({ message: 'Enter goes back · q cancel', keys: ['enter'] }))) throw new Error('cancelled');
       state = { ...state, drawn: 0 };
     } else {
-      const { ok, checks, pullRequestGaps } = await reviewerReadiness(cwd, { globalConfig: state.config, seats: state.agents });
+      const { ok, checks, pullRequestGaps } = await ignoringKeys(() => reviewerReadiness(cwd, { globalConfig: state.config, seats: state.agents }));
       if (ok) return { hosts: state.agents, plan, notes: pullRequestNotes(pullRequestGaps) };
       state = { ...state, message: [...checks.filter(check => !check.ok).map(check => check.error), ...laneHints(checks, state.config, before.file)].join(' ') };
     }
@@ -317,6 +399,7 @@ function summary({ hosts, config, readiness, plan, hostError, before }) {
   const kept = before.keeps(config) ? 'reviewers, other settings' : before.exists ? 'other settings' : null;
   return [
     `Your agents   ${hosts.map(host => labels[host]).join(', ')}`,
+    ...(plan?.removed.length ? [`To remove     ${plan.removed.map(host => labels[host]).join(', ')}`] : []),
     ...seated.map((lane, i) => `${names[i].padEnd(14)}${lane ? describe(lane) : 'not set'}`),
     ...laneNotes(config).map(note => `              ${note}`),
     '',
@@ -337,7 +420,7 @@ function details({ plan, scope }) {
     rolesNote, '',
     `This directory: ${scope.identity ? `${compact(scope.identity.worktreeRoot)} (${scope.warnings.length ? scope.warnings.join('; ') : scope.enabled ? 'reviews on' : 'turned off, and stays off'})` : 'not a Git project, so no automatic reviews here'}`,
     'Git projects where you have not turned reviews off get them.',
-    '', 'Files to install or update:', ...plan.changes.map(change => `${compact(change.file)}${change.kind === 'remove' ? ' (remove, from cross-debate)' : ''}`),
+    '', 'Files to install or update:', ...plan.changes.map(change => `${compact(change.file)}${change.kind === 'remove' ? ` (remove${plan.fromOldName.includes(change) ? ', from cross-debate' : ''})` : ''}`),
     ...plan.leftAlone.map(file => `Left alone, because it is not a cross-debate installation: ${compact(file)}`),
     ...(plan.codexCommands ? ['Codex is told to trust the hooks added here, and only those.'] : []),
     'Existing settings are backed up. Whether the reviewer CLIs are signed in is not checked.',
@@ -348,7 +431,8 @@ const isGitGateOnly = host => host === 'cursor' || (host === 'opencode' && openc
 function closingNote({ hosts, plan, trusted, cwd, before, notes }) {
   const automatic = hosts.filter(host => host !== 'other' && !isGitGateOnly(host));
   const isOptedOut = repositoryScope(cwd).configured === false, isOff = automationOff(debateHome());
-  const restart = [...new Set([...hosts, ...plan.movedHosts])];
+  const restart = [...new Set([...hosts, ...plan.movedHosts])].filter(host => plan.movedHosts.includes(host) || !plan.removed.includes(host));
+  const alsoRestart = plan.removed.filter(host => !restart.includes(host));
   const commands = [
     [`${installCommand} check${hosts.includes('other') ? ' --agent other' : ''}`, 'check the installation'],
     [`${installCommand} settings`, 'change reviewers'],
@@ -358,6 +442,7 @@ function closingNote({ hosts, plan, trusted, cwd, before, notes }) {
   return [
     `Installed for ${list(hosts.map(plainLabel))}.`,
     `Restart ${list(restart.map(plainLabel))} ${plan.movesFromOldName ? 'now: sessions left open have no reviews or push checks until then' : 'to load it'}.`,
+    ...(plan.removed.length ? [`Removed from ${list(plan.removed.map(plainLabel))}.${alsoRestart.length ? ` Restart ${list(alsoRestart.map(plainLabel))} too.` : ''}`] : []),
     ...(before.file === legacyConfigPath() ? [`Your settings are now in ${compact(globalConfigPath())}. The old ${compact(legacyConfigPath())} is no longer used; you can delete it.`] : []),
     ...(hosts.includes('codex') ? [trusted ? 'Codex hooks trusted.' : 'In Codex, run /hooks and trust the cross-agent-review hooks.'] : []),
     '',
@@ -378,7 +463,7 @@ async function installWithQuestions(ui, { available, current, before, configBefo
     message: 'Which agents do you work with?', required: true,
     options: Object.entries(labels).map(([value, label]) => ({ value, label })), initialValues,
   });
-  let { hosts } = proposedHosts();
+  let { hosts, hooked } = proposedHosts();
   if (!hosts.length) hosts = await chooseHosts([]);
   if (ui.isCancel(hosts)) throw new Error('cancelled');
   const mode = before.exists ? undefined : await chooseMode(ui, current);
@@ -388,7 +473,7 @@ async function installWithQuestions(ui, { available, current, before, configBefo
     const readiness = await reviewerReadiness(cwd, { globalConfig: config, seats: hosts });
     let hostError = null;
     plan = null;
-    try { plan = prepareInstall({ hosts, config, configBefore, cwd }); } catch (error) { if (!error.host) throw error; hostError = error.message; }
+    try { plan = prepareInstall({ hosts, removed: hooked.filter(host => !hosts.includes(host)), config, configBefore, cwd }); } catch (error) { if (!error.host) throw error; hostError = error.message; }
     ui.note(key === 'd' ? details({ plan, scope }) : summary({ hosts, config, readiness, plan, hostError, before }), key === 'd' ? 'Details' : '');
     const isReady = readiness.ok && Boolean(plan);
     const keys = [...(isReady ? ['enter'] : []), 'c', ...(plan ? ['d'] : [])];
@@ -437,6 +522,26 @@ export async function install(ui = createPrompt(), cwd = process.cwd()) {
   }
 }
 
+/** Take it off this computer again, after showing which files change. */
+export async function uninstall(ui = createPrompt()) {
+  try {
+    const plan = prepareUninstall(), hosts = hookedHosts(path.join(installDir(), 'scripts', 'debate.mjs'));
+    if (!plan.changes.length) { ui.cancel('Cross-Agent Review is not installed.'); return 0; }
+    ui.intro('Uninstall Cross-Agent Review');
+    ui.note([
+      ...plan.changes.map(({ file, kind }) => (kind === 'remove' ? `Delete  ${compact(file)}` : `Change  ${compact(file)} (only what was added for reviews)`)),
+      '', `Your settings (${compact(activeConfigPath())}) and review history (${compact(debateHome())}) stay.`,
+    ].join('\n'));
+    if (await ui.confirm({ message: 'Uninstall?', initialValue: false }) !== true) { ui.cancel('Cancelled. Nothing was removed.'); return 0; }
+    const backup = applyInstall(plan);
+    ui.note([`Backups: ${compact(backup)}`, ...(hosts.length ? [`Restart ${list(hosts.map(plainLabel))}.`] : [])].join('\n'), 'Uninstalled');
+    return 0;
+  } catch (error) {
+    ui.cancel(error.message);
+    return 1;
+  }
+}
+
 async function main(argv) {
   const help = argv.includes('--help') || argv.includes('-h');
   if (['--version', '-v'].includes(argv[0])) {
@@ -445,7 +550,7 @@ async function main(argv) {
     else if (ownedSkill(legacyInstallDir())) console.log(`Installed skill: cross-debate ${skillVersion(legacyInstallDir())}; run ${installCommand} to upgrade`);
     return 0;
   }
-  if (['--help', '-h'].includes(argv[0]) || (argv[0] === 'install' && help)) {
+  if (['--help', '-h'].includes(argv[0]) || (['install', 'uninstall'].includes(argv[0]) && help)) {
     console.log(`cross-agent-review
 
 Install or update:
@@ -460,6 +565,7 @@ Other commands:
   scope status                Show whether they are on
   check                       Check the installation
   review <PR URL> --dry-run    Run models without posting the PR review
+  uninstall                   Remove it; your settings and review history stay
 
 Run installation in your own terminal. Node 22+ is required.`);
     return 0;
@@ -467,6 +573,11 @@ Run installation in your own terminal. Node 22+ is required.`);
   if (!argv.length || (argv.length === 1 && argv[0] === 'install')) {
     if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error(`Installation needs an interactive terminal. Run ${installCommand} yourself.`);
     return install();
+  }
+  if (argv[0] === 'uninstall') {
+    if (argv.length > 1) throw new Error('uninstall takes no arguments. To remove one agent, untick it in the installer.');
+    if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error(`Uninstalling needs an interactive terminal. Run ${installCommand} uninstall yourself.`);
+    return uninstall();
   }
   let cli = path.join(installDir(), 'scripts', 'debate.mjs');
   if (!fs.existsSync(cli)) {
