@@ -45,12 +45,27 @@ const project = () => {
 
 test('the arrow keys move between rows and wrap, and change the value of one row', () => {
   const state = open();
-  assert.equal(press(state, 'up').row, settingsRows(state).length - 1);
-  assert.equal(press(state, 'up', 'down').row, 0);
+  const at = current => settingsRows(current)[current.row].id;
+  assert.equal(at(state), 'mode.pair', 'it starts on the mode in use');
+  assert.equal(at(press({ ...state, row: 0 }, 'up')), 'save', 'the buttons are one line');
+  assert.deepEqual([at(press(state, '\t', 'right')), at(press(state, '\t', 'right', 'up')), at(press(state, '\t', 'right', 'down'))], ['quit', 'web', 'mode.single']);
+  assert.deepEqual([at(press(state, '\t')), at(press(state, '\t', '\t'))], ['save', 'mode.single'], 'Tab goes to the buttons and back');
   assert.deepEqual(on(state, 'lead.effort', 'right').config.lead, { cli: 'claude', effort: 'xhigh' });
   assert.deepEqual(on(state, 'lead.effort', 'left', 'left', 'left').config.lead, { cli: 'claude' }, 'CLI default is no setting at all');
   assert.equal(on(state, 'web', 'enter').config.options.webLookup, false, 'Enter changes a row that has nothing to type');
   assert.deepEqual(on(state, 'web', 'right', 'right').config, pair, 'and back leaves the settings as they were');
+});
+
+test('the buttons do what s and q do', () => {
+  const changed = on(open(), 'web', 'right');
+  assert.equal(press(changed, '\t', 'enter').done, 'save');
+  assert.equal(press(changed, '\t', 'right', 'enter').message, 'Leave without saving? y/n');
+  assert.match(text(changed), /\[ Save \] {2}\[ Quit \]/);
+});
+
+test('NO_COLOR and a screen without colour still show where you are', () => {
+  assert.doesNotMatch(text(open()), /\x1b/);
+  assert.match(text(press(open(), '\t')), /› Save {3}\[ Quit \]/);
 });
 
 test('another CLI starts with its own defaults, and going back restores what was saved', () => {
@@ -73,7 +88,7 @@ test('a reviewer that the agent starts itself stays selectable, and has no CLI d
 test('typed values are checked before they are used', () => {
   const state = on(open(), 'challenger.cli', 'right');
   assert.equal(state.config.challenger.cli, 'opencode');
-  assert.match(press(state, 's').message, /opencode requires model/);
+  assert.match(press(state, 's').message, /OpenCode has no default model/);
   const typing = on(state, 'challenger.model', 'enter');
   assert.equal(typing.typing, true);
   const wrong = enterText(typing, 'no-provider');
@@ -146,39 +161,39 @@ test('rows that do not apply are not shown, and starting reviewers in an app com
   assert.ok(ids(state).includes('project'));
   assert.match(state.message, /not isolated/);
   assert.equal(state.config.options.nativeReviewers, true);
-  assert.ok(!ids(open(pair, { project: { path: '/x', enabled: true }, proposal: true })).includes('project'), 'the installer does not ask about a project');
 });
 
-const MODE = 'mode';
-const ids = state => settingsRows(state).map(row => row.id);
+const choose = (state, mode) => on(state, `mode.${mode}`, ' ');
+const ids = state => settingsRows(state).filter(row => !row.isButton).map(row => row.id);
 
 test('each mode shows its own reviewers, fills the missing ones, and there and back leaves the file as it was', () => {
   const state = open();
-  assert.deepEqual([value(state, MODE), state.row], ['pair', 0]);
-  assert.match(text(state), /Who reviews +‹ Two reviewers ›/);
-  const single = on(state, MODE, 'left');
+  assert.deepEqual(['single', 'pair', 'judge'].map(mode => value(state, `mode.${mode}`)), [false, true, false]);
+  assert.match(text(state), /How many reviewers should check your work\?\n {2}\( \) One reviewer \(uses the least quota\)\n› \(x\) Two reviewers \(recommended.*\)\n {2}\( \) Two reviewers and a judge \(/);
+  const single = choose(state, 'single');
   assert.deepEqual(single.config, { ...pair, mode: 'single' }, 'the Challenger is kept for switching back');
   assert.ok(!ids(single).some(id => id.startsWith('challenger')));
-  assert.match(text(single), /One reviewer[^]*\n\nReviewer\n +Reviewer +Claude Code/);
-  const judge = on(state, MODE, 'right');
+  assert.match(text(single), /\(x\) One reviewer [^]*\n\nSolo reviewer\n +Reviewer +Claude Code/);
+  const judge = choose(state, 'judge');
   assert.deepEqual(judge.config, { ...pair, mode: 'judge' });
   assert.deepEqual(ids(judge).slice(-3), ['judge.cli', 'backup', 'web'], 'OpenCode needs a model, so no judge is proposed');
-  assert.match(judge.message, /disagree/);
-  const withAgy = on(open(pair, { clis: ['claude', 'codex', 'agy'] }), MODE, 'right');
+  assert.deepEqual([press(judge, 'enter', ' ').config, press(judge, 'left').config], [judge.config, judge.config], 'choosing it again, or an arrow, changes nothing');
+  const withAgy = choose(open(pair, { clis: ['claude', 'codex', 'agy'] }), 'judge');
   assert.deepEqual(withAgy.config, { ...pair, judge: { cli: 'agy' } });
   for (const saved of [pair, { ...pair, mode: 'pair' }, { ...pair, judge: { cli: 'agy' } }, { ...pair, judge: { cli: 'agy' }, mode: 'single' }, { version, lead: pair.lead, mode: 'single' }]) {
     const start = open(saved, { clis: ['claude', 'codex', 'agy'] });
-    assert.deepEqual(on(start, MODE, 'right', 'right', 'right').config, saved, JSON.stringify(saved));
-    assert.deepEqual(on(start, MODE, 'right', 'left').config, saved, JSON.stringify(saved));
+    const mode = saved.mode ?? (saved.judge ? 'judge' : 'pair');
+    for (const other of ['single', 'pair', 'judge']) assert.deepEqual(choose(choose(start, other), mode).config, saved, `${other}: ${JSON.stringify(saved)}`);
+    assert.deepEqual(['single', 'pair', 'judge', mode].reduce(choose, start).config, saved, JSON.stringify(saved));
   }
-  const alone = on(open({ version, lead: { cli: 'codex' }, mode: 'single' }), MODE, 'right');
+  const alone = choose(open({ version, lead: { cli: 'codex' }, mode: 'single' }), 'pair');
   assert.deepEqual(alone.config.challenger, { cli: 'claude' }, 'not the CLI that already leads');
-  const chosen = on(on(alone, 'challenger.effort', 'right'), MODE, 'left', 'right');
+  const chosen = choose(choose(on(alone, 'challenger.effort', 'right'), 'single'), 'pair');
   assert.deepEqual(chosen.config.challenger, { cli: 'claude', effort: 'low' }, 'a filled role that was changed since stays');
 });
 
 test('a missing judge, or one with the model of a reviewer, cannot be saved', () => {
-  const none = on(open(), MODE, 'right');
+  const none = choose(open(), 'judge');
   assert.match(press(none, 's').message, /Choose a reviewer for Judge first/);
   const same = on(none, 'judge.cli', 'right');
   assert.deepEqual(same.config.judge, { cli: 'claude' });
@@ -191,7 +206,7 @@ test('a missing judge, or one with the model of a reviewer, cannot be saved', ()
 test('a judge written by hand under lanes counts, and other settings can be saved with it', () => {
   const saved = { ...pair, lanes: { 'review-final': { cli: 'codex' } } };
   const state = open(saved);
-  assert.equal(value(state, MODE), 'judge');
+  assert.equal(value(state, 'mode.judge'), true);
   assert.match(text(state), /Judge\n +Reviewer +set in config\.json/);
   assert.deepEqual(laneNotes(saved), ['Disputes use Codex, set in config.json']);
   assert.deepEqual(laneNotes({ ...pair, judge: { cli: 'agy' }, lanes: { 'plan-judge': { cli: 'codex' } } }), ['Plan disputes use Codex, set in config.json']);
@@ -204,22 +219,22 @@ test('a judge written by hand under lanes counts, and other settings can be save
 
 test('one reviewer has no other reviewer as its backup, and says when it reviews its own agent', () => {
   const saved = on(open(), 'backup', 'right').config;
-  const single = on(open(saved, { agents: ['claude', 'cursor'] }), MODE, 'left');
+  const single = choose(open(saved, { agents: ['claude', 'cursor'] }), 'single');
   assert.equal(single.config.fallbackByCli, undefined);
   assert.match(single.message, /Backup is off now/);
   assert.deepEqual(settingsRows(single).find(row => row.id === 'backup').options, ['none']);
   assert.match(text(single), /When you work in Claude Code, it reviews its own work, in a separate\s+session\./);
   assert.doesNotMatch(text(on(single, 'lead.cli', 'right')), /its own work/);
-  assert.deepEqual(on(single, MODE, 'right').config, saved, 'and gets it back with the second reviewer');
+  assert.deepEqual(choose(single, 'pair').config, saved, 'and gets it back with the second reviewer');
 });
 
 test('without a reviewer CLI, a new mode leaves its role open, and can be left again', () => {
   const native = provider => ({ cli: 'native', provider, model: 'm' });
   const saved = { version, lead: native('cursor'), challenger: native('amp') };
-  const state = on(open(saved, { clis: [] }), MODE, 'right');
+  const state = choose(open(saved, { clis: [] }), 'judge');
   assert.match(text(state), /Judge\n +Reviewer +not set/);
   assert.match(press(state, 's').message, /Choose a reviewer for Judge first/);
-  assert.deepEqual(on(state, MODE, 'left').config, saved);
+  assert.deepEqual(choose(state, 'pair').config, saved);
 });
 
 test('keys that the screen does not use never swallow the ones after them', () => {
@@ -237,7 +252,7 @@ test('keys that the screen does not use never swallow the ones after them', () =
 test('a long project path or message still fits an 80 column terminal', () => {
   const state = open(pair, { project: { path: `/work/${'a-long-folder-name/'.repeat(5)}shop`, enabled: true } });
   const { lines } = render(state, { color: false });
-  for (const wanted of ['‹ Two reviewers ›', 'Claude Code', 'Codex']) assert.ok(lines.some(line => line.slice(0, 79).includes(wanted)), wanted);
+  for (const wanted of ['(x) Two reviewers', 'Claude Code', 'Codex']) assert.ok(lines.some(line => line.slice(0, 79).includes(wanted)), wanted);
   assert.match(lines.find(line => /Review …/.test(line)).slice(0, 79), /Review ….*shop\s+on$/);
   const reason = `cannot disable with active candidates: 3a1df18f-dc91-4add-98ef-8be5f0179d47 in /work/${'x'.repeat(90)}; finish or explicitly waive them first`;
   const refused = render({ ...state, message: reason }, { color: false, columns: 80 });
@@ -260,7 +275,7 @@ test('leaving asks first only when something changed, and Ctrl-C always leaves',
 test('without a reviewer for each role there is nothing to save', () => {
   const state = open({ version });
   assert.match(press(state, 's').message, /Choose a reviewer for Lead first/);
-  assert.equal(press(on({ ...state, clis: [] }, MODE, 'left'), 's').message, 'Choose a reviewer first.');
+  assert.equal(press(choose({ ...state, clis: [] }, 'single'), 's').message, 'Choose a reviewer first.');
   assert.equal(on(state, 'lead.cli', 'right').config.lead.cli, 'claude');
   assert.equal(press(open({ version, lanes: Object.fromEntries(['review-main', 'review-debate', 'plan-main', 'plan-debate'].map(lane => [lane, { cli: 'codex' }])) }), 's').done, 'save');
 });

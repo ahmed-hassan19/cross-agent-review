@@ -270,7 +270,8 @@ If someone asked you to set this up:
 4. Show the complete file, and save it once the user agrees. A setting that isn't on this page is an error.
 5. If you have the cross-agent-review skill, check the file with `node "<skill folder>/scripts/debate.mjs" setup doctor`, using the
    skill's absolute path, and fix what it says about the file. If you don't have the skill, ask the user to run
-   `npx cross-agent-review` in their own terminal. It shows the reviewers from the file, and Enter installs with them.
+   `npx cross-agent-review` in their own terminal. It shows the reviewers from the file, and they choose
+   **Install** there.
 
 Don't run the installer or any other `npx cross-agent-review` command yourself: inside a project, `npx` can start a program of the
 same name that belongs to the project. Don't edit the hooks or settings of Claude Code, Codex or another agent either.

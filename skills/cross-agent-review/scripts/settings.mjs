@@ -35,12 +35,10 @@ export function saveSettings(state, opened, cwd) {
   writeConfigAtomic(file, state.config);
 }
 
-/** What the screen starts from. Asking the CLIs for their models takes a moment, so it says so. */
-export async function screenState(config, { project = null, proposal = false, agents = installedHosts() } = {}) {
-  const clis = REVIEWER_CLIS.filter(onPath);
-  process.stdout.write('Asking your reviewer CLIs which models they have...\n');
+/** What the rows for models and apps offer. */
+export async function screenChoices(clis) {
   const catalogs = Object.fromEntries(await Promise.all(clis.map(async cli => [cli, await discoverModelCatalog(cli)])));
-  return createState({ config, clis, catalogs, apps: installedApps().map(app => app.label), agents, project, proposal });
+  return { catalogs, apps: installedApps().map(app => app.label) };
 }
 
 async function askQuestions(opened, cwd) {
@@ -69,7 +67,10 @@ export async function main(argv) {
   const cwd = resolveCwdArg(flags.cwd ?? process.cwd()), opened = openSettings();
   if (!canReadKeys()) { await askQuestions(opened, cwd); return 0; }
   const { identity, enabled } = repositoryScope(cwd);
-  const saved = runScreen(await screenState(opened.config, { project: identity && { path: identity.worktreeRoot, enabled } }), state => saveSettings(state, opened, cwd));
+  const clis = REVIEWER_CLIS.filter(onPath);
+  process.stdout.write('Asking your reviewer CLIs which models they have...\n');
+  const state = createState({ config: opened.config, clis, ...await screenChoices(clis), agents: installedHosts(), project: identity && { path: identity.worktreeRoot, enabled } });
+  const saved = runScreen(state, current => saveSettings(current, opened, cwd));
   if (!saved) process.stdout.write('No settings changed.\n');
   else if (!configChanged(saved) && !projectChanged(saved)) process.stdout.write('Nothing to save.\n');
   else {
