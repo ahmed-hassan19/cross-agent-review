@@ -60,6 +60,10 @@ Your agent needs your approval for the exact commit and destination before it pu
 [turn these checks off](configuration.md#one-project) for a project and keep the reviews. Your agent still needs your approval
 then, and the hook can still block push commands it doesn't support.
 
+Approvals record the exact push URL. Before requesting a push or branch deletion, move any HTTPS username or token
+to a Git credential helper. Remove query strings and fragments too, since they can contain credentials.
+SSH usernames such as `git@github.com` still work.
+
 ## Review without your agent
 
 To print a review of your working tree, or preview one of a GitHub pull request (with `gh` signed in):

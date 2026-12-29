@@ -2,6 +2,7 @@
 // and through dispatch(), without model calls.
 import { test, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isolationArgs, resetOpencodeMajor, runRelay, usageFromRelayDir } from '../skills/cross-agent-review/scripts/lib/common.mjs';
@@ -178,6 +179,21 @@ function classify(result) {
   const details = failureDetails(result, 'relay', result.error, 'main');
   return { failureClass: details.failureClass, eligible: isRateLimitedFailoverEligible({ result, failure: 'relay', failureDetails: details }) };
 }
+
+test('an interrupted reviewer finishes abort cleanup even when the child exits immediately', () => {
+  const runner = new URL('../skills/cross-agent-review/scripts/lib/runner.mjs', import.meta.url);
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { runChildProcess } from ${JSON.stringify(runner.href)};
+    await runChildProcess({
+      binary: process.execPath, argv: ['-e', 'console.log("ready"); setTimeout(() => {}, 5000)'],
+      brief: '', timeoutMs: null,
+      onStdoutChunk: () => process.kill(process.pid, 'SIGTERM'),
+      onAbortBuild: (sig, code, final) => console.log(sig, code, final),
+    });
+  `], { cwd: scratch, encoding: 'utf8', timeout: 10000 });
+  assert.equal(result.status, 143, result.stderr);
+  assert.equal(result.stdout.trim(), 'SIGTERM 143 false\nSIGTERM 143 true');
+});
 
 test('Claude golden: plan keeps CLAUDE.md while dispatch suppresses it; plan mode, MCP deny, and resume match', async () => {
   const cwd = makeRepo(path.join(scratch, 'claude-repo'));

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
   CLI, SEATS, OPTIONAL_CODE_FINAL_LANE,
-  onPath, reviewerInstalled, planLaneNames, usage, parseArgs, debateHome, probeWritable,
+  onPath, reviewerInstalled, planLaneNames, usage, writeAtomic, parseArgs, debateHome, probeWritable,
   loadLaneConfig, skillVersion, repositoryScope, opencodeMajor, opencodeVersion, opencodeHasSessionHooks, OPENCODE_SESSION_HOOKS_MIN, readSettings, childEnv,
 } from './lib/common.mjs';
 import {
@@ -152,9 +152,9 @@ export function invokedCli(argv1 = process.argv[1]) {
   return argv1 && path.basename(argv1) === 'debate.mjs' ? path.resolve(argv1) : CLI;
 }
 function realCli(invoked) { try { return fs.realpathSync(invoked); } catch { return invoked; } }
-function readJsonFile(file) {
-  if (!fs.existsSync(file)) return null;
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { throw usage(`${file} is not valid JSON: ${e.message}; fix it before merging`); }
+function readText(file) {
+  try { return fs.readFileSync(file, 'utf8'); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
 function lineDiff(before, after) {
   const old = new Set(before.split('\n'));
@@ -165,16 +165,14 @@ export function requireTty(what = '--write') {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw usage(`${what} needs an interactive terminal; run this command yourself (in Claude Code: type ! followed by the command)`);
 }
 
-function confirmAndWrite(file, before, after, write = (f, text) => fs.writeFileSync(f, text), ask = null, summary = null) {
+function confirmAndWrite(file, before, after, write, ask) {
   if (!ask) { requireTty(); ask = terminalAsk; }
   if (before === after) { process.stdout.write(`${file}: already up to date\n`); return false; }
-  process.stdout.write(`\n${file}\n${summary ?? lineDiff(before, after)}\n\n`);
+  process.stdout.write(`\n${file}\n${lineDiff(before, after)}\n\n`);
   const ok = confirmSync(ask, 'Write this change?');
   if (ok === CANCEL) throw usage('input ended; stopped before writing anything further');
   if (!ok) { process.stdout.write('not written\n'); return false; }
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  if (fs.existsSync(file)) fs.copyFileSync(file, `${file}.debate-bak`);
-  write(file, after);
+  write();
   process.stdout.write(`wrote ${file}${fs.existsSync(`${file}.debate-bak`) ? ` (backup ${file}.debate-bak)` : ''}\n`);
   return true;
 }
@@ -423,10 +421,39 @@ export function seatPairs(lanes, seats, mode) {
   });
 }
 
+export function openSettings() {
+  const file = activeConfigPath();
+  try {
+    const loaded = readConfigFile(file);
+    return { file, text: loaded?.text ?? null, config: loaded?.document ?? { version: CONFIG_VERSION } };
+  } catch (error) { throw usage(`${error.message}. Fix that file first.`); }
+}
+
+export function settingsChanged(opened) {
+  return activeConfigPath() !== opened.file || readText(opened.file) !== opened.text;
+}
+
+export function writeReviewerConfig(opened, config, beforeSave = () => {}) {
+  const file = globalConfigPath();
+  const check = () => {
+    if (settingsChanged(opened)) throw usage('the settings file changed meanwhile. Reopen settings or rerun setup.');
+  };
+  const commit = () => {
+    // A project switch can wait for a lock. Check again before replacing either file.
+    beforeSave();
+    check();
+  };
+  writeConfigAtomic(file, config, () => {
+    if (opened.file !== file || opened.text === null) return commit();
+    writeAtomic(`${file}.debate-bak`, opened.text, commit);
+    check();
+  });
+}
+
 export async function reviewersCommand(flags, ask = null) {
   if (flags.opencodeModel && !/^[^/\s]+\/\S+$/.test(flags.opencodeModel)) throw usage('--opencode-model must be provider/model');
   const file = globalConfigPath();
-  const current = readConfigFile()?.document ?? { version: CONFIG_VERSION };
+  const opened = openSettings(), current = opened.config;
   const available = REVIEWER_CLIS.filter(onPath);
   const proposal = proposeDefaultConfig(available, current, { opencodeModel: flags.opencodeModel });
   const parsed = parseConfigDocument(JSON.stringify(proposal.config), 'proposed config');
@@ -443,8 +470,8 @@ export async function reviewersCommand(flags, ask = null) {
   else out.write(`\nreviewers to configure:\n${JSON.stringify(parsed.document, null, 2)}\n`);
   for (const line of seatPairs(mergedLanes, available.filter(cli => AGENTS.includes(cli)), mode)) out.write(`${line}\n`);
   if (flags.write && proposal.added) {
-    const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-    confirmAndWrite(file, before, `${JSON.stringify(parsed.document, null, 2)}\n`, (f) => writeConfigAtomic(f, parsed.document), ask);
+    const before = opened.file === file ? opened.text ?? '' : '';
+    confirmAndWrite(file, before, `${JSON.stringify(parsed.document, null, 2)}\n`, () => writeReviewerConfig(opened, parsed.document), ask);
   } else if (proposal.added) {
     out.write('\ndry run: add --write in your own terminal to apply\n');
   }
@@ -764,16 +791,16 @@ export function hooksCommand(flags, ask = null) {
   out.write(`agent: ${agent}${agent === 'cursor' ? ' (experimental: Git commit/push gate only)' : agent === 'agy' ? ' (experimental)' : agent === 'opencode' && opencodeHasSessionHooks() === false ? ` (${OPENCODE_GIT_GATE_ONLY})` : ''}\nentrypoint as invoked: ${cli}\n`);
   if (real !== cli) out.write(`realpath: ${real} (allowlists match literally; the hook commands use the invoked path)\n`);
   out.write(`file: ${entries.file}\n`);
-  let before = '';
+  const original = readText(entries.file);
+  let before = original ?? '';
   let after;
   if (agent === 'opencode') {
-    if (fs.existsSync(entries.file)) {
-      before = fs.readFileSync(entries.file, 'utf8');
-      if (!isGeneratedPlugin(before)) throw usage(`${entries.file} exists and was not generated by debate setup; move it aside first`);
-    }
+    if (original !== null && !isGeneratedPlugin(original)) throw usage(`${entries.file} exists and was not generated by debate setup; move it aside first`);
     after = opencodePlugin(cli);
   } else {
-    const doc = readJsonFile(entries.file);
+    let doc;
+    try { doc = original === null ? null : JSON.parse(original); }
+    catch (e) { throw usage(`${entries.file} is not valid JSON: ${e.message}; fix it before merging`); }
     before = doc ? `${JSON.stringify(doc, null, 2)}\n` : '';
     after = `${JSON.stringify(mergeHooks(agent, doc, entries), null, 2)}\n`;
   }
@@ -783,7 +810,15 @@ export function hooksCommand(flags, ask = null) {
     out.write(`\nAdd to ${path.join(codexHome(), 'config.toml')} yourself (setup hooks never edits TOML; use npx --yes cross-agent-review to merge automatically):\n[features]\nhooks = true\n\n[sandbox_workspace_write]\nwritable_roots = [${JSON.stringify(debateHome())}]\n`);
     out.write('Codex skips new or changed hook definitions until you trust them: start Codex, run /hooks and trust them.\n');
   }
-  if (flags.write) confirmAndWrite(entries.file, before, after, undefined, ask);
+  if (flags.write) confirmAndWrite(entries.file, before, after, () => {
+    const check = () => {
+      if (readText(entries.file) !== original) throw usage(`${entries.file} changed during setup. Rerun setup.`);
+    };
+    fs.mkdirSync(path.dirname(entries.file), { recursive: true });
+    if (original !== null) writeAtomic(`${entries.file}.debate-bak`, original, check);
+    check();
+    fs.writeFileSync(entries.file, after);
+  }, ask);
   else out.write('\ndry run: add --write in your own terminal to merge, then restart the agent\n');
   return 0;
 }
@@ -999,16 +1034,16 @@ export async function runSetup(ui = createPrompt()) {
   ui.intro('cross-agent-review setup');
   try {
     const file = globalConfigPath();
-    const current = readConfigFile()?.document ?? { version: CONFIG_VERSION };
+    const opened = openSettings(), current = opened.config;
     if (!available.length && !hasOnlyNativeReviewers(current)) throw new Error(`no reviewer CLI found (${REVIEWER_CLIS.join(', ')}); install one and rerun setup`);
     const nextConfig = await chooseReviewers(ui, { available, current });
     const after = `${JSON.stringify(nextConfig, null, 2)}\n`;
-    const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    const before = opened.file === file ? opened.text ?? '' : '';
     if (before !== after) {
       ui.note(`Config file: ${file}\n${after}`, 'Reviewer settings');
       const ok = await ui.confirm({ message: 'Write reviewer config?', initialValue: true });
       if (ui.isCancel(ok)) throw new Error('cancelled');
-      if (ok) writeConfigAtomic(file, nextConfig);
+      if (ok) writeReviewerConfig(opened, nextConfig);
     }
     for (const agent of detected) {
       const ok = await ui.confirm({ message: `Install hooks for ${HOST_LABELS[agent]}?`, initialValue: true });
@@ -1018,7 +1053,7 @@ export async function runSetup(ui = createPrompt()) {
     }
     return await doctorCommand({});
   } catch (error) {
-    if (error.message === 'cancelled') { ui.cancel('Cancelled. No settings changed.'); return 0; }
+    if (error.message === 'cancelled') { ui.cancel('Cancelled. Changes already written are still in place.'); return 0; }
     ui.cancel(error.message);
     return 1;
   }

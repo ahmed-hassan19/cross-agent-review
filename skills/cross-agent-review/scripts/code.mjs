@@ -1091,14 +1091,22 @@ function singlePushUrl(root, remote, command = 'approve-delete') {
   if (!urls || urls.length === 0) throw usage(`remote ${remote} has no push URL`);
   if (urls.length !== 1) throw usage(`remote ${remote} has ${urls.length} push URLs; ${command} requires exactly one destination`);
   if (remoteIsMirror(root, remote)) throw usage(`remote ${remote} is configured as a mirror; refusing`);
-  return urls[0];
+  // Approval records bind the exact URL, so masking credentials in the output alone would still store them.
+  const url = urls[0];
+  const userInfo = /\b([a-z][a-z0-9+.-]*):\/{2,}([^/]*)@/i.exec(url);
+  const sshUser = userInfo && /^(?:ssh|git\+ssh|ssh\+git)$/i.test(userInfo[1]) && !userInfo[2].includes(':');
+  // Query and fragment values can be credentials under arbitrary names.
+  if ((userInfo && !sshUser) || /:\/\/.*[?#]/.test(url)) {
+    throw usage('Remove credentials, query strings and fragments from the push URL. Use a Git credential helper or SSH.');
+  }
+  return url;
 }
 /** Branch tip and default branch as the push destination reports them (not the fetch URL). */
 function readPushDestination(root, url, ref) {
   let r;
   try { r = git(root, ['ls-remote', '--symref', url, 'HEAD', ref], { allowFail: true, timeout: NETWORK_TIMEOUT_MS, env: { GIT_TERMINAL_PROMPT: '0' } }); }
-  catch (e) { throw usage(`cannot read ${url}: ${e.message}`); }
-  if (r.status !== 0) throw usage(`cannot read ${url}: ${String(r.stderr || '').trim() || `exit ${r.status}`}`);
+  catch { throw usage('cannot read the push destination with git ls-remote'); }
+  if (r.status !== 0) throw usage(`cannot read the push destination (git ls-remote exited with ${r.status})`);
   const rows = r.stdout.split('\n').map(l => l.split('\t'));
   const symref = rows.find(([left, name]) => name === 'HEAD' && left.startsWith('ref: '));
   const tip = rows.find(([sha, name]) => name === ref && SHA_RE.test(sha));
@@ -1125,15 +1133,15 @@ function approveDeleteCommand(flags) {
   // Network lookups run before the scope lock: the gate takes that lock for every push decision.
   const pushUrl = singlePushUrl(root, remote);
   const headRepo = githubRepoFromUrl(pushUrl);
-  if (!headRepo) throw usage(`push URL ${pushUrl} of ${remote} is not a GitHub repository URL`);
+  if (!headRepo) throw usage(`push URL of ${remote} is not a GitHub repository URL`);
   const dest = readPushDestination(root, pushUrl, ref);
-  if (!dest.tip) throw usage(`${ref} does not exist on ${pushUrl}`);
-  if (!dest.defaultRef) throw usage(`cannot determine the default branch of ${pushUrl}; refusing`);
-  if (dest.defaultRef === ref) throw usage(`${ref} is the default branch of ${pushUrl}; refusing`);
+  if (!dest.tip) throw usage(`${ref} does not exist on ${remote}`);
+  if (!dest.defaultRef) throw usage(`cannot determine the default branch of ${remote}; refusing`);
+  if (dest.defaultRef === ref) throw usage(`${ref} is the default branch of ${remote}; refusing`);
   const pr = readPullRequest(flags.pr);
   if (pr.state !== 'MERGED') throw usage(`${flags.pr} is ${pr.state}, not MERGED`);
   if (pr.headRefName !== branch) throw usage(`${flags.pr} head branch is ${pr.headRefName}, not ${branch}`);
-  if (pr.headRefOid !== dest.tip) throw usage(`${ref} on ${pushUrl} is at ${dest.tip.slice(0, 12)} but ${flags.pr} merged ${String(pr.headRefOid).slice(0, 12)}; the branch changed after the merge`);
+  if (pr.headRefOid !== dest.tip) throw usage(`${ref} on ${remote} is at ${dest.tip.slice(0, 12)} but ${flags.pr} merged ${String(pr.headRefOid).slice(0, 12)}; the branch changed after the merge`);
   const prRepo = `${pr.headRepositoryOwner?.login}/${pr.headRepository?.name}`;
   if (prRepo.toLowerCase() !== headRepo.toLowerCase()) throw usage(`${flags.pr} head repository is ${prRepo}, but ${remote} pushes to ${headRepo}; update the remote URL if the repository was renamed`);
   return withRepositoryScopeLock(root, () => {

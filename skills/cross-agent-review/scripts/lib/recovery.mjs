@@ -92,9 +92,9 @@ export function extractTerminalEventErrors(eventsPath) {
 
 export function diagnostic(text) {
   return String(text ?? '').split('\n').map(line => {
-    if (SECRET_PATTERNS.some(({ pattern }) => pattern.test(line)) || /(?:password|token|secret|api[_-]?key|authorization)\s*["']?\s*[:=]/i.test(line) || /\bBearer\s+\S+/i.test(line)) return '[redacted sensitive diagnostic]';
+    if (/:\/\/\S*[?#]/.test(line) || SECRET_PATTERNS.some(({ pattern }) => pattern.test(line)) || /(?:password|token|secret|api[_-]?key|authorization)\s*["']?\s*[:=]/i.test(line) || /\bBearer\s+\S+/i.test(line)) return '[redacted sensitive diagnostic]';
     return line.replace(/((?:password|token|secret|api[_-]?key|authorization)\s*[:=]\s*)\S+/gi, '$1[redacted]')
-      .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/g, '$1[redacted]@');
+      .replace(/(:\/{2,})[^\s/]+@/g, '$1[redacted]@');
   }).join('\n').slice(0, 2048);
 }
 
