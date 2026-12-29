@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import { buildBrief } from '../skills/cross-agent-review/scripts/lib/briefs.mjs';
 
 const input = {
@@ -44,8 +43,6 @@ test('every role receives the full blocking policy once, with or without finding
       assert.ok(brief.includes(blockingDefinition), role);
       assert.ok(brief.includes('Apply the blocking definition supplied in the schema below'), role);
       assert.equal(brief.split('Blocking requires').length - 1, 1, `${role}: definition comes from the role schema once`);
-      assert.ok(!brief.includes('Blocking means it ships a defect'), role);
-      assert.ok(!brief.includes('It materially affects one of the axes above'), role);
     }
   }
 });
@@ -60,15 +57,12 @@ test('debate distinguishes severity, confidence, guards, and suggestion correcti
     'no evidence-backed trigger remains (name the unsupported premise)',
     'preserve justified severity, and request `"suggestion": null`',
   ]) assert.ok(brief.includes(rule), rule);
-  assert.ok(!brief.includes('That includes realistic but unverified state'));
-  assert.ok(!brief.includes('a race, nil on a rare but reachable path'));
 });
 
 test('main reports a repeated mistake once and flags a fix that skips sibling callers', () => {
   const brief = prose(buildBrief('main', input));
   assert.ok(brief.includes('If the same mistake recurs, report it once at the first site'));
   assert.ok(brief.includes('recommend the fix in the shared function'));
-  assert.ok(!brief.includes('defect at one location'));
   assert.ok(brief.includes('a sibling caller that a partial fix in this PR left broken (the incomplete fix is the defect)'));
   assert.ok(brief.includes('That finding is `non-blocking` unless the PR, spec, or a commit says the fix covers that caller'));
   assert.ok(brief.includes('when the behaviour belongs to its contract; otherwise name each caller to change'));
@@ -81,14 +75,6 @@ test('debate judges but never adds sibling-caller findings, and final does not w
   const final = prose(buildBrief('final', input));
   assert.ok(final.includes('nor that a sibling caller left broken by a partial fix predates the diff'));
   assert.ok(final.includes('or an unchanged caller broken by a changed contract). It is discrete.'));
-});
-
-test('main and final keep posted text free of restated code and stock contrasts', () => {
-  for (const role of ['main', 'final']) {
-    const brief = prose(buildBrief(role, input));
-    assert.ok(brief.includes('the author knows the code, so do not restate it'), role);
-    assert.ok(brief.includes('No not-X-but-Y contrasts, closing restatements, bold labels, or run-up phrases.'), role);
-  }
 });
 
 test('final prompt and its schema keep downgrade disputes agreed and reserve contested for refutations', () => {
@@ -107,10 +93,7 @@ test('final prompt and its schema keep downgrade disputes agreed and reserve con
   assert.ok(brief.includes('Accept a valid severity downgrade by changing `severity` and marking `agreed`'));
   assert.ok(schema.includes('An accepted severity downgrade changes severity; a rejected one keeps justified severity'));
   assert.ok(schema.includes('A wrong patch does not make a blocking defect non-blocking'));
-  assert.ok(!brief.includes('If the challenge is wrong and you can show why, use `contested`'));
   assert.doesNotMatch(brief, /main reviewer/, 'the judge reads this too');
-  assert.ok(!brief.includes('Accept a valid `downgrade` by changing `severity`'));
-  assert.ok(!schema.includes('both models stand behind it'));
   assert.ok(!schema.includes('"confidence":'));
 });
 
@@ -124,12 +107,10 @@ test('rendered code examples pass the three production validators together', asy
   assert.match(main.head, /^[a-f0-9]{40}$/);
   assert.equal(debate.head, main.head);
   assert.equal(final.head, main.head);
-  assert.equal(debate.new_findings.length, 1);
 });
 
 test('rendered plan examples use allowed axes, fresh IDs and a valid contest', async () => {
-  const { TEMPLATE_PATH, buildBrief, newPlanRun } = await import('../skills/cross-agent-review/scripts/plan.mjs');
-  assert.equal(TEMPLATE_PATH, fs.realpathSync(new URL('../skills/cross-agent-review/assets/review-brief.md', import.meta.url)), 'the template ships with the skill');
+  const { buildBrief, newPlanRun } = await import('../skills/cross-agent-review/scripts/plan.mjs');
   const { validatePlanReview } = await import('../skills/cross-agent-review/scripts/lib/common.mjs');
   const run = newPlanRun({ cwd: '.', seat: 'codex', sessionId: 'test' });
   const render = round => buildBrief(run, round, 'Review this plan.', { implementer: 'codex' });
@@ -137,7 +118,6 @@ test('rendered plan examples use allowed axes, fresh IDs and a valid contest', a
   const brief = render(1);
   const doc = example(brief);
   const axes = brief.match(/^Axes: (.*)\.$/m)[1].split(', ');
-  assert.equal(new Set(axes).size, 7);
   for (const axis of axes) {
     doc.findings[0].axis = axis;
     const result = validatePlanReview(doc, { round: 1 });

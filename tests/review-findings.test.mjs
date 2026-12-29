@@ -64,7 +64,8 @@ test('rendered suggestion blocks use a fence longer than any backtick run inside
   assert.equal(suggestionBlock('x();\n'), '```suggestion\nx();\n```');
   assert.equal(suggestionBlock('a ``` b\n````c'), '`````suggestion\na ``` b\n````c\n`````');
   const body = renderInline(finding({ status: 'agreed', recommendation: 'r' }), 'x();');
-  assert.ok(body.indexOf('Suggested: r') < body.indexOf('```suggestion\nx();\n```'));
+  const recommendation = body.indexOf('Suggested: r');
+  assert.ok(recommendation >= 0 && recommendation < body.indexOf('```suggestion\nx();\n```'));
   assert.ok(!renderInline(finding({ status: 'agreed', suggestion: 'x();' })).includes('```suggestion'), 'only a gated suggestion renders');
 });
 

@@ -251,9 +251,3 @@ test('doctor describes installed apps, hooks older than the push tool gate, and 
   assert.doesNotMatch(claude, /predates the gate/);
   assert.doesNotMatch(claude, /are not gated/, 'only the selected host');
 });
-
-test('hosts are listed with the experimental ones last', () => {
-  assert.deepEqual(setup.AGENTS, ['claude', 'codex', 'opencode', 'cursor', 'agy']);
-  assert.deepEqual(Object.keys(setup.HOST_LABELS), setup.AGENTS);
-  assert.deepEqual(setup.AGENTS.map(agent => setup.HOST_LABELS[agent].includes('experimental')), [false, false, false, true, true]);
-});

@@ -40,7 +40,7 @@ export function commitFiles(dir, message, files) {
 export function makeRepo(dir, files = { 'app.js': 'export const x = 1;\n' }) {
   fs.mkdirSync(dir, { recursive: true });
   git(dir, 'init', '-q', '-b', 'main');
-  for (const [key, value] of [['user.email', 'test@example.com'], ['user.name', 'Test'], ['commit.gpgsign', 'false']]) git(dir, 'config', key, value);
+  fs.appendFileSync(path.join(dir, '.git', 'config'), '[user]\n\temail = test@example.com\n\tname = Test\n[commit]\n\tgpgsign = false\n');
   for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
   commitAll(dir, 'chore: init');
   return dir;

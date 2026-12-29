@@ -448,8 +448,8 @@ test('known blockers are matched one to one, by curated keywords or claim, not b
   ]), ['R1:F2']);
 
   // Without keywords, nearness alone no longer counts: the claims must share vocabulary.
-  const { keywords, ...uncurated } = agentFiles;
-  assert.ok(keywords);
+  const uncurated = { ...agentFiles };
+  delete uncurated.keywords;
   assert.deepEqual(matchCodeBlockers([uncurated], [credentialAt570]), []);
 
   // The uncurated fallback needs a named file and numeric lines on both sides, not just shared claim words.

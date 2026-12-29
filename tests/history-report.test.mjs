@@ -67,7 +67,9 @@ test('inventory excludes audits, backend copies, clones, deeper decoys, and all 
   fs.symlinkSync(path.dirname(normal), path.join(options.reviewCache, 'owner__repo/1/abcdef012346'));
   fs.symlinkSync(path.join(options.home, 'runs/real'), path.join(options.home, 'runs/symlink'));
   fs.symlinkSync(options.home, path.join(root, 'linked-home'));
-  fs.mkdirSync(path.join(options.home, 'child/runs'), { recursive: true });
+  const child = path.join(options.home, 'child');
+  raw(child, run('ancestor'));
+  assert.equal(readHistory({ ...options, home: child, archives: [] }).workflows.length, 1);
   assert.equal(readHistory({ ...options, home: path.join(root, 'linked-home/child'), archives: [] }).workflows.length, 0);
   const history = readHistory(options);
   assert.equal(history.workflows.length, 1);

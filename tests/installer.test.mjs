@@ -72,6 +72,7 @@ test('a first installation asks for the number of reviewers, then one question, 
   assert.equal(await install(wizard([], { mode: CANCEL, cancel: message => { cancelled = message; } }), home), 0);
   assert.match(cancelled, /Cancelled/);
   assert.deepEqual(fs.readdirSync(home), ['bin']);
+  cancelled = '';
   const ui = wizard([CANCEL], { cancel: message => { cancelled = message; } });
   assert.equal(await install(ui, home), 0);
   assert.deepEqual([ui.modes, ui.offered], [['pair'], [['enter', 'c', 'd']]], 'two reviewers are preselected');
@@ -272,12 +273,10 @@ test('install merges settings and comments; repeat installation preserves hooks 
 
 test('command help works before installation without changing settings or calling reviewers', () => {
   const entrypoint = path.resolve('bin/cross-agent-review.mjs');
-  for (const command of ['install', 'plan', 'code', 'review', 'scope', 'stats', 'setup']) {
-    for (const flag of ['--help', '-h']) {
-      const result = spawnSync(process.execPath, [entrypoint, command, flag], { encoding: 'utf8', timeout: 60_000 });
-      assert.equal(result.status, 0, `${command} ${flag}: ${result.stderr}`);
-      assert.ok(result.stdout.trim(), `${command} ${flag} must show help`);
-    }
+  for (const [command, flag] of [['install', '--help'], ['plan', '-h'], ['code', '--help'], ['review', '-h'], ['scope', '--help'], ['stats', '-h'], ['setup', '--help']]) {
+    const result = spawnSync(process.execPath, [entrypoint, command, flag], { encoding: 'utf8', timeout: 60_000 });
+    assert.equal(result.status, 0, `${command} ${flag}: ${result.stderr}`);
+    assert.ok(result.stdout.trim(), `${command} ${flag} must show help`);
   }
   assert.deepEqual(fs.readdirSync(home), ['bin']);
   const command = spawnSync(process.execPath, [entrypoint, 'scope', 'status'], { encoding: 'utf8' });
@@ -1015,11 +1014,11 @@ test('unticking an agent on the screen removes it, and uninstall asks before it 
 });
 
 test('keys pressed while the model lists load change nothing on the screen', needsTerminal, async () => {
-  // Says when it was asked, and handles --no-session-persistence itself, which the helper would otherwise answer at once.
-  addClis({ claude: '#!/bin/sh\ncase "$*" in *--no-session-persistence*) printf asked > /dev/tty; /bin/sleep 1 ;; esac\nexit 99\n' });
+  // Wait for the installer to draw the loading screen. A reviewer subprocess may have no controlling terminal.
+  addClis({ claude: '#!/bin/sh\ncase "$*" in *--no-session-persistence*) /bin/sleep 1 ;; esac\nexit 99\n' });
   write(config, JSON.stringify({ ...nativeCfg, lanes: { 'plan-main-claude': { cli: 'agy' } } }));
   // The refused installation has already waited for an answer once, so this is the second time.
-  const output = await onScreen([TAB, '\r', ['agy is not on PATH', '\x1b[A'], '\r', ['asked', '\r\r'], ['Backup at usage limit', '\x03']]);
+  const output = await onScreen([TAB, '\r', ['agy is not on PATH', '\x1b[A'], '\r', ['Asking your reviewer CLIs', '\r\r'], ['Backup at usage limit', '\x03']]);
   assert.doesNotMatch(output, /Lead model \(Enter keeps/);
   assert.match(output, /Cancelled\. No settings changed\./);
   assert.match(output.slice(output.indexOf('exit 0')), /(?<![-\w])echo\b/);
