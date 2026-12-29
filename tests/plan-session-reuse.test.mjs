@@ -102,7 +102,6 @@ function setup(t, { rules = {}, lanes = {}, homeInRepo = false } = {}) {
   };
   return {
     repo, plans, write, cli, review, accept, start,
-    /** Go through round 1 and review the changed plan in round 2. */
     secondRound: ([first, second] = plans) => { const doc = start(first); accept(doc, second); return review(doc, second); },
     calls: (round, role) => fs.readFileSync(at('calls.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(c => c.round === round && (!role || c.role === role)),
     run,
@@ -375,7 +374,6 @@ test('plan-diff parses fence-aware sections, flags reorders, and truncates broad
   assert.deepEqual(parsePlanSections('## Title ##\nBody.\n').map(s => s.key), ['Title']);
   assert.deepEqual(parsePlanSections('## C# ##\nBody.\n').map(s => s.key), ['C#']);
 
-  // First-line indentation change must be preserved and reported
   const indA = '# Plan\n## Cleanup\n    Delete obsolete records\nDone.\n';
   const indB = '# Plan\n## Cleanup\nDelete obsolete records\nDone.\n';
   const indDiff = buildPlanDiff(indA, indB, { prevRound: 1 });

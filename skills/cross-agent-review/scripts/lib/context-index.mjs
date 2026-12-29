@@ -143,7 +143,6 @@ function findBraceBlockEnd(lines, startIdx, { skipParams = false, startOffset = 
 function findArrowFunctionEnd(lines, startIdx) {
   const rawFirst = lines[startIdx];
   const arrowIdx = rawFirst.indexOf('=>');
-  if (arrowIdx === -1) return startIdx + 1;
   const afterRaw = rawFirst.slice(arrowIdx + 2);
   let startLine = startIdx;
   let firstSeg = stripStringsAndLineComments(afterRaw, { placeholder: ' _ ' });
@@ -226,7 +225,6 @@ function extractJsSymbols(lines) {
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
     const lineNo = i + 1;
-    if (lineNo > classEndLine) classEndLine = 0;
     const trimmed = raw.trim();
     if (trimmed && !trimmed.startsWith('//') && !trimmed.startsWith('*') && !trimmed.startsWith('/*')) {
       let match;

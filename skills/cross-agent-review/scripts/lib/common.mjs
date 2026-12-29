@@ -15,7 +15,7 @@ import {
   activeConfigPath, loadGlobalConfig, validateFallbackLanes, validateFallbackByCli,
 } from './config.mjs';
 
-export { CLI_REGISTRY as IMPLEMENTER_BY_KEY, CLI_REGISTRY, LANE_NAME_RE, MAX_FALLBACK_LANES, validateFallbackLanes, validateFallbackByCli };
+export { runRelayAsync as runRelay, CLI_REGISTRY as IMPLEMENTER_BY_KEY, CLI_REGISTRY, LANE_NAME_RE, MAX_FALLBACK_LANES, validateFallbackLanes, validateFallbackByCli };
 
 export const RUN_SCHEMA = 'debate.run.v1';
 export const STATS_SCHEMA = 'debate.stats.v1';
@@ -282,9 +282,11 @@ export function newSession(seat, sessionId) {
 }
 export function loadSession(home, seat, sessionId) { return readJsonIfExists(sessionPath(home, seat, sessionId)); }
 export function updateSession(home, seat, sessionId, fn) {
-  const file = sessionPath(home, seat, sessionId);
+  return updateRecord(sessionPath(home, seat, sessionId), () => newSession(seat, sessionId), fn);
+}
+function updateRecord(file, create, fn) {
   return withLock(`${file}.lock`, () => {
-    const cur = readJsonIfExists(file) || newSession(seat, sessionId);
+    const cur = readJsonIfExists(file) || create();
     const next = fn(cur) || cur;
     next.updatedAt = nowIso();
     writeJson(file, next);
@@ -301,14 +303,7 @@ export function newLedger(identity) {
 }
 export function loadLedger(home, repoKey) { return readJsonIfExists(ledgerPath(home, repoKey)); }
 export function updateLedger(home, identity, fn) {
-  const file = ledgerPath(home, identity.repoKey);
-  return withLock(`${file}.lock`, () => {
-    const cur = readJsonIfExists(file) || newLedger(identity);
-    const next = fn(cur) || cur;
-    next.updatedAt = nowIso();
-    writeJson(file, next);
-    return next;
-  });
+  return updateRecord(ledgerPath(home, identity.repoKey), () => newLedger(identity), fn);
 }
 export function auditEvent(ledger, event) {
   const row = { eventId: newEventId(), at: nowIso(), ...event };
@@ -1136,7 +1131,7 @@ export const settingsPath = () => activeConfigPath();
 export function readSettings() {
   return loadGlobalConfig().settings;
 }
-function parseBoolEnv(envName, env = process.env) {
+export function parseBoolEnv(envName, env = process.env) {
   const raw = env?.[envName];
   if (raw === undefined || raw === '') return null;
   if (raw === '1' || raw === 'true') return true;
@@ -1311,6 +1306,8 @@ export async function runRelayAsync(options) {
     return { ...background, result: noted };
   }
   const web = reviewerWebAccess(options.web);
+  const { dials, briefPath, brief, cwd, outDir, timeout, extraArgs } = options;
+  const shared = { dials, briefPath, brief, cwd, outDir, timeout, extraArgs, inheritStderr: Boolean(options.inheritStderr) };
   if (options.implementer === 'codex') {
     const { runCodex } = await import('./reviewers/codex.mjs');
     const env = childEnv(options.env);
@@ -1321,75 +1318,28 @@ export async function runRelayAsync(options) {
       codexHomeDir: options.codexHomeDir,
     });
     try {
-      return await runCodex({
-        dials: options.dials,
-        briefPath: options.briefPath,
-        brief: options.brief,
-        cwd: options.cwd,
-        outDir: options.outDir,
-        timeout: options.timeout,
-        extraArgs: options.extraArgs,
-        web,
-        env: iso.env,
-        userEnv: env,
-        inheritStderr: Boolean(options.inheritStderr),
-      });
+      return await runCodex({ ...shared, web, env: iso.env, userEnv: env });
     } finally {
       iso.cleanup();
     }
   }
   if (options.implementer === 'claude') {
     const { runClaude } = await import('./reviewers/claude.mjs');
-    return await runClaude({
-      dials: options.dials,
-      briefPath: options.briefPath,
-      brief: options.brief,
-      cwd: options.cwd,
-      outDir: options.outDir,
-      timeout: options.timeout,
-      extraArgs: options.extraArgs,
-      web,
-      env: childEnv(options.env),
-      inheritStderr: Boolean(options.inheritStderr),
-    });
+    return await runClaude({ ...shared, web, env: childEnv(options.env) });
   }
   if (options.implementer === 'opencode') {
     const { runOpenCode } = await import('./reviewers/opencode.mjs');
     const iso = opencodeMajor() !== 1;
     const keep = iso ? (readSettings().opencodeKeepPlugins || []) : [];
-    return await runOpenCode({
-      dials: options.dials,
-      briefPath: options.briefPath,
-      brief: options.brief,
-      cwd: options.cwd,
-      outDir: options.outDir,
-      timeout: options.timeout,
-      extraArgs: options.extraArgs,
-      web,
-      isolated: iso,
-      keepPlugins: keep,
-      env: childEnv(options.env),
-      inheritStderr: Boolean(options.inheritStderr),
-    });
+    return await runOpenCode({ ...shared, web, isolated: iso, keepPlugins: keep, env: childEnv(options.env) });
   }
   if (options.implementer === 'agy') {
     const { runAgy } = await import('./reviewers/agy.mjs');
     // Its web search cannot be denied, so the brief is the only place to turn it off.
-    const brief = web === 'off'
-      ? `Web lookup is turned off. Do not use web search or any other network tool.\n\n${options.brief ?? fs.readFileSync(options.briefPath, 'utf8')}`
-      : options.brief;
-    return await runAgy({
-      dials: options.dials,
-      briefPath: options.briefPath,
-      brief,
-      cwd: options.cwd,
-      outDir: options.outDir,
-      geminiDir: path.join(debateHome(), 'agy-home'),
-      timeout: options.timeout,
-      extraArgs: options.extraArgs,
-      env: childEnv(options.env),
-      inheritStderr: Boolean(options.inheritStderr),
-    });
+    const agyBrief = web === 'off'
+      ? `Web lookup is turned off. Do not use web search or any other network tool.\n\n${brief ?? fs.readFileSync(briefPath, 'utf8')}`
+      : brief;
+    return await runAgy({ ...shared, brief: agyBrief, geminiDir: path.join(debateHome(), 'agy-home'), env: childEnv(options.env) });
   }
   throw new Error(`unsupported reviewer "${options.implementer}" (expected one of: ${Object.keys(CLI_REGISTRY).join(', ')})`);
 }
@@ -1410,7 +1360,6 @@ export function checkReceipt(run, { seat, sessionId, generation, planText, now =
   if (split.digest !== receipt.digest) return { ok: false, reason: 'plan content differs from the finished receipt' };
   return { ok: true, reason: null, warning: run.outcome !== 'completed' ? `run ${run.runId} finished with outcome ${run.outcome}` : null };
 }
-export function runRelay(options) { return runRelayAsync(options); }
 export function spawnDetached(script, args, logPath, env) {
   fs.mkdirSync(path.dirname(logPath), { recursive: true, mode: 0o700 });
   const fd = fs.openSync(logPath, 'a', 0o600);
@@ -1612,13 +1561,11 @@ function appendJsonLine(file, record) {
 }
 export function upsertStatsRow(home, row) {
   withLock(path.join(home, 'stats.lock'), () => {
-    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
     appendJsonLine(statsPath(home), row);
   });
 }
 export function appendAuditRow(home, row, lockOptions) {
   withLock(path.join(home, 'stats.lock'), () => {
-    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
     appendJsonLine(statsPath(home), { schema: STATS_SCHEMA, recordType: 'audit', ...row });
   }, lockOptions);
 }
@@ -1872,23 +1819,27 @@ export function verdictDeclaresChange(doc) {
 
 // ---------- transcript helpers for hooks ----------
 
+function transcriptTail(transcriptPath) {
+  const fd = fs.openSync(transcriptPath, 'r');
+  try {
+    const { size } = fs.fstatSync(fd);
+    const buf = Buffer.alloc(Math.min(size, 8 * 1024 * 1024));
+    const count = fs.readSync(fd, buf, 0, buf.length, size - buf.length);
+    return buf.toString('utf8', 0, count);
+  } finally { fs.closeSync(fd); }
+}
+
 /** Last plan file path mentioned in a Claude transcript (tail scan; bounded work for hooks). */
 export function planPathFromTranscript(transcriptPath) {
   if (!transcriptPath || !fs.existsSync(transcriptPath)) return null;
-  let fd;
   try {
-    fd = fs.openSync(transcriptPath, 'r');
-    const size = fs.fstatSync(fd).size;
-    const want = Math.min(size, 8 * 1024 * 1024);
-    const buf = Buffer.alloc(want);
-    fs.readSync(fd, buf, 0, want, size - want);
-    const text = buf.toString('utf8');
+    const text = transcriptTail(transcriptPath);
     const matches = [...text.matchAll(/"planFilePath":"((?:[^"\\]|\\.)*)"/g)];
     if (matches.length) return JSON.parse(`"${matches[matches.length - 1][1]}"`);
     const fallback = [...text.matchAll(/create your plan at (\/[^\s"\\]+\.md)/g)];
     if (fallback.length) return fallback[fallback.length - 1][1];
     return null;
-  } catch { return null; } finally { if (fd !== undefined) fs.closeSync(fd); }
+  } catch { return null; }
 }
 /**
  * The latest user prompt, the last answer to it and whether a subagent it started has yet to report, read backwards from the tail of an
@@ -1898,14 +1849,8 @@ export function planPathFromTranscript(transcriptPath) {
 export function agyTurnFromTranscript(transcriptPath) {
   const turn = { prompt: null, lastMessage: null, delegated: false };
   const reported = new Set();
-  let fd;
   try {
-    fd = fs.openSync(transcriptPath, 'r');
-    const { size } = fs.fstatSync(fd);
-    const want = Math.min(size, 8 * 1024 * 1024);
-    const buf = Buffer.alloc(want);
-    fs.readSync(fd, buf, 0, want, size - want);
-    for (const line of buf.toString('utf8').split('\n').reverse()) {
+    for (const line of transcriptTail(transcriptPath).split('\n').reverse()) {
       let step;
       try { step = JSON.parse(line); } catch { continue; } // blank, or cut off by the tail
       if (step?.type === 'USER_INPUT' && step.source === 'USER_EXPLICIT') { turn.prompt = `${step.step_index}@${step.created_at}`; break; }
@@ -1916,7 +1861,7 @@ export function agyTurnFromTranscript(transcriptPath) {
         for (const [, id] of step.content.matchAll(/"conversationId": "([^"]+)"/g)) if (!reported.has(id)) turn.delegated = true;
       }
     }
-  } catch { /* a missing or unreadable transcript names no prompt */ } finally { if (fd !== undefined) fs.closeSync(fd); }
+  } catch { /* a missing or unreadable transcript names no prompt */ }
   return turn;
 }
 /** Exactly one top-level <proposed_plan> block outside fences; returns { body } or { error }. */
@@ -1939,6 +1884,16 @@ export function extractProposedPlan(message) {
 }
 
 // ---------- CLI plumbing shared by both entry points ----------
+
+export function readVerdictArgs(flags) {
+  const runId = validateRunId(flags.run);
+  const roundNo = Number(flags.round);
+  if (!Number.isInteger(roundNo) || roundNo < 1) throw usage('--round <n> is required');
+  if (!flags.verdicts) throw usage('--verdicts <file> is required');
+  let doc;
+  try { doc = JSON.parse(fs.readFileSync(path.resolve(flags.verdicts), 'utf8')); } catch (e) { throw usage(`cannot read verdict file: ${e.message}`); }
+  return { runId, roundNo, doc };
+}
 
 /** lists are repeatable values, collected into an array. */
 export function parseArgs(argv, { booleans = [], values = [], lists = [] } = {}) {

@@ -130,7 +130,6 @@ test('review refuses a final lane that is malformed or not configured', () => {
   assert.doesNotMatch(missing.stderr, /--final\s+<implementer>/, 'there is no such flag');
 });
 
-/** Begin a candidate review and return helpers for its run. */
 function codeRun(session) {
   const { repo, base } = candidate(session);
   const begin = runCli('code', 'begin', '--cwd', repo, '--seat', 'claude', '--session', session, '--adopt', '--base', base, '--reason', 'local unpushed branch');

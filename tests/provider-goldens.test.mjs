@@ -180,6 +180,25 @@ function classify(result) {
   return { failureClass: details.failureClass, eligible: isRateLimitedFailoverEligible({ result, failure: 'relay', failureDetails: details }) };
 }
 
+test('Codex and OpenCode report version probe failures before sending the brief', async () => {
+  const cwd = makeRepo(path.join(scratch, 'probe'));
+  for (const implementer of ['codex', 'opencode']) {
+    const outDir = path.join(scratch, 'probe-' + implementer);
+    fs.mkdirSync(outDir);
+    const options = { implementer, cwd, outDir, env: { PATH: outDir }, dials: { model: 'test/model' }, brief: 'review' };
+    const missing = await runRelay(options);
+    assert.equal(missing.result.status, implementer + '_unavailable');
+    assert.equal(missing.exitCode, 127);
+    fs.writeFileSync(path.join(outDir, implementer), '#!/bin/sh\n[ "$1" = --version ] || exit 99\necho broken >&2\nexit 7\n', { mode: 0o755 });
+    const failed = await runRelay(options);
+    assert.equal(failed.exitCode, 7);
+    assert.equal(failed.stderrTail, 'broken');
+    assert.match(failed.result.error, /--version preflight failed with exit 7/);
+    assert.equal(failed.result[implementer === 'codex' ? 'threadId' : 'sessionId'], null);
+    if (implementer === 'opencode') assert.equal(failed.result.cost, null);
+  }
+});
+
 test('an interrupted reviewer finishes abort cleanup even when the child exits immediately', () => {
   const runner = new URL('../skills/cross-agent-review/scripts/lib/runner.mjs', import.meta.url);
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', `

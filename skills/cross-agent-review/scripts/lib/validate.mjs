@@ -11,10 +11,6 @@ function problem(role, message) {
   return new Error(`${role}: ${message}`);
 }
 
-function isInt(n) {
-  return Number.isInteger(n);
-}
-
 /** One finding object, shared by findings.v1 (F*), debate.v1 new_findings (D*), and final.v1. */
 function checkFinding(role, f, index, { idPrefix, needStatus }) {
   const where = `finding[${index}]${f && f.id ? ` (${f.id})` : ''}`;
@@ -23,7 +19,7 @@ function checkFinding(role, f, index, { idPrefix, needStatus }) {
     throw problem(role, `${where} id must look like ${idPrefix}<n>`);
   }
   if (typeof f.file !== 'string' || f.file.length === 0) throw problem(role, `${where} has no file`);
-  if (!isInt(f.line_start) || !isInt(f.line_end) || f.line_start < 1 || f.line_end < f.line_start) {
+  if (!Number.isInteger(f.line_start) || !Number.isInteger(f.line_end) || f.line_start < 1 || f.line_end < f.line_start) {
     throw problem(role, `${where} has bad line_start/line_end`);
   }
   if (!SEVERITIES.has(f.severity)) throw problem(role, `${where} severity must be blocking|non-blocking`);

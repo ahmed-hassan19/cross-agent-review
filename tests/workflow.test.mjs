@@ -7,6 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { git as gitc, commitAll, makeRepo as seedRepo } from './helpers/repo.mjs';
+import { makeFakeBin } from './helpers/fake-cli.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FIX = path.join(HERE, 'fixtures');
@@ -16,13 +18,11 @@ const CLI = path.join(SCRIPTS, 'debate.mjs');
 const SCRATCH = fs.mkdtempSync(path.join(process.env.DEBATE_TEST_SCRATCH || os.tmpdir(), 'debate-test-'));
 const HOME = path.join(SCRATCH, 'home');
 const XDG = path.join(SCRATCH, 'xdg');
-const BIN = path.join(SCRATCH, 'bin');
 
-// environment: scratch HOME/DEBATE_HOME, scratch lane config, isolated git config, no codex/claude on PATH,
-// and no installed delegate-skills: relays and delegate-setup resolve from the pinned vendor copy.
+// Scratch homes and lane config, isolated Git config, no codex/claude on PATH.
 process.env.HOME = path.join(SCRATCH, 'user-home');
 fs.mkdirSync(process.env.HOME, { recursive: true });
-for (const name of ['DELEGATE_SKILLS_DIR', 'CODEX_HOME', 'CLAUDE_SESSION_ID', 'CODEX_THREAD_ID', ...Object.keys(process.env).filter(key => /^(GIT|T3CODE|ORCA)_/.test(key))]) delete process.env[name];
+for (const name of ['DELEGATE_SKILLS_DIR', 'CODEX_HOME', 'CLAUDE_SESSION_ID', 'CODEX_THREAD_ID', ...Object.keys(process.env).filter(key => /^(T3CODE|ORCA)_/.test(key))]) delete process.env[name];
 process.env.DEBATE_HOME = HOME;
 process.env.XDG_CONFIG_HOME = XDG;
 process.env.GIT_CONFIG_GLOBAL = '/dev/null';
@@ -31,12 +31,7 @@ delete process.env.DEBATE_CHILD;
 delete process.env.DEBATE;
 fs.mkdirSync(path.join(XDG, 'cross-agent-review'), { recursive: true });
 fs.copyFileSync(path.join(FIX, 'lane-config.json'), path.join(XDG, 'cross-agent-review', 'config.json'));
-fs.mkdirSync(BIN, { recursive: true });
-for (const tool of ['git', 'sh', 'bash', 'zsh', 'env', 'ls']) {
-  const r = spawnSync('which', [tool], { encoding: 'utf8' });
-  if (r.status === 0) fs.symlinkSync(r.stdout.trim(), path.join(BIN, tool));
-}
-fs.symlinkSync(process.execPath, path.join(BIN, 'node'));
+const BIN = makeFakeBin(SCRATCH);
 process.env.PATH = `${BIN}:/usr/bin:/bin`;
 
 const common = await import(path.join(SCRIPTS, 'lib', 'common.mjs'));
@@ -51,27 +46,27 @@ after(() => { fs.rmSync(SCRATCH, { recursive: true, force: true }); });
 
 // ---------- helpers ----------
 
-function sh(cwd, cmd, args, opts = {}) {
-  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', env: { ...process.env, ...(opts.env || {}) }, input: opts.input });
-  if (r.status !== 0 && !opts.allowFail) throw new Error(`${cmd} ${args.join(' ')} failed: ${r.stderr}`);
-  return r;
-}
-function gitc(cwd, ...args) { return sh(cwd, 'git', args).stdout.trim(); }
-function commitAll(repo, message) { gitc(repo, 'add', '-A'); gitc(repo, 'commit', '-q', '-m', message); return gitc(repo, 'rev-parse', 'HEAD'); }
 function amendAll(repo) { gitc(repo, 'add', '-A'); gitc(repo, 'commit', '-q', '--amend', '--no-edit'); return gitc(repo, 'rev-parse', 'HEAD'); }
 let repoCounter = 0;
 function makeRepo(name = `repo${++repoCounter}`, { enrolled = true } = {}) {
   const dir = path.join(SCRATCH, name);
-  fs.mkdirSync(dir, { recursive: true });
-  gitc(dir, 'init', '-q', '-b', 'main');
-  gitc(dir, 'config', 'user.email', 'test@example.com');
-  gitc(dir, 'config', 'user.name', 'Test');
-  gitc(dir, 'config', 'commit.gpgsign', 'false');
-  fs.writeFileSync(path.join(dir, 'app.py'), 'def avg(items):\n    total = sum(items)\n    return total / len(items)\n');
-  commitAll(dir, 'chore: init');
+  seedRepo(dir, { 'app.py': 'def avg(items):\n    total = sum(items)\n    return total / len(items)\n' });
   if (enrolled) common.changeRepositoryScope(dir, true, HOME);
   return fs.realpathSync(dir);
 }
+const verdictDoc = (over = {}) => ({ review_rating: 8, verdicts: [
+  { id: 'R1:F1', verdict: 'confirm', reason: 'real', evidence: 'app.py:3', change: 'guarded', fixed: true },
+  { id: 'R1:F2', verdict: 'discard', reason: 'not required', evidence: 'CLAUDE.md:1' },
+  { id: 'R1:D1', verdict: 'discard', reason: 'callers validate', evidence: 'app.py:2' },
+], contest_rulings: [], assumptions: [], missed: [], checks: [{ command: 'pytest', result: 'passed' }], ...over });
+
+function addOrigin(repo, name) {
+  const bare = path.join(SCRATCH, name);
+  gitc(SCRATCH, 'init', '-q', '--bare', '-b', 'main', bare);
+  gitc(repo, 'remote', 'add', 'origin', bare);
+  return bare;
+}
+
 /** Run `debate.mjs <command> ...args`; opts.cli selects another copy of the entrypoint. */
 function cli(command, args, opts = {}) {
   const r = spawnSync(process.execPath, [opts.cli || CLI, command, ...args], { encoding: 'utf8', env: { ...process.env, ...(opts.env || {}) }, input: opts.input, cwd: opts.cwd || SCRATCH });
@@ -943,9 +938,7 @@ test('plan workflow: review, verdict with change, second round with contests, ra
   assert.equal(restamp.receipt.firstFinishedAt, first);
   assert.equal(common.loadRun(HOME, runId).rounds.length, 2);
   assert.equal(plan.checkReceipt(common.loadRun(HOME, runId), { seat: SEAT, sessionId: SESSION, generation: 4, planText: fs.readFileSync(planFile, 'utf8') }).ok, true);
-  // expired receipt
   assert.match(plan.checkReceipt(common.loadRun(HOME, runId), { seat: SEAT, sessionId: SESSION, generation: 4, planText: fs.readFileSync(planFile, 'utf8'), now: Date.now() + 25 * 3600 * 1000 }).reason, /24 hours/);
-  // changed content after finish is rejected
   fs.writeFileSync(planFile, fs.readFileSync(planFile, 'utf8').replace('Step 1: load files.', 'Step 1: load ALL files.'));
   assert.throws(() => plan.finishPlan(HOME, runId), /changed after finish/);
   assert.equal(plan.checkReceipt(common.loadRun(HOME, runId), { seat: SEAT, sessionId: SESSION, generation: 4, planText: fs.readFileSync(planFile, 'utf8') }).ok, false);
@@ -1073,7 +1066,6 @@ test('reviewer failure, single retry, stale attempt rejection, worker conflict, 
   plan.startRound(HOME, runId, PLAN_BODY);
   plan.startAttempt(HOME, runId, REVIEWER);
   let loc = attemptRelayDir(runId);
-  // running attempt blocks a second one
   assert.throws(() => plan.startAttempt(HOME, runId, REVIEWER), /still running/);
   writeRelayResult(loc.relayDir, { status: 'failed', extra: { error: 'boom' } });
   let run = plan.ingestPlanReview(HOME, runId, 1, 1, loc.relayDir, { exitCode: 1 });
@@ -1204,6 +1196,7 @@ test('CLI: detached review persists stdin input before the worker starts, wait o
   assert.equal(started.status, 0, started.stderr);
   assert.equal(started.json.status, 'running', JSON.stringify(started.json));
   const runId = started.json.runId;
+  assert.equal(common.loadRun(HOME, runId).repoHead, null);
   assert.equal(fs.readFileSync(path.join(HOME, 'runs', runId, 'plan-input.md'), 'utf8'), PLAN_BODY);
   assert.equal(fs.readFileSync(path.join(HOME, 'runs', runId, 'round-1', 'plan.md'), 'utf8'), PLAN_BODY);
   const waited = settledPlan(runId);
@@ -1230,13 +1223,6 @@ test('CLI: detached review persists stdin input before the worker starts, wait o
   const stats = cli('plan', ['stats', '--kind', 'plan']);
   assert.equal(stats.status, 0);
   assert.equal(typeof stats.json.summary.runs, 'number');
-});
-
-test('CLI: a plan run outside Git records no commit', () => {
-  const started = cli('plan', ['review', '--new', '--seat', 'claude', '--session', 'repo-head-none', '--cwd', SCRATCH, '--plan', '-', '--detach', '--timeout', '1m'], { input: PLAN_BODY });
-  assert.equal(started.status, 0, started.stderr);
-  assert.equal(common.loadRun(HOME, started.json.runId).repoHead, null);
-  settledPlan(started.json.runId);
 });
 
 test('CLI: a plan records the commit its Round 1 attempt reads, after a failed preflight and after a retry', () => {
@@ -1359,7 +1345,6 @@ test('ExitPlanMode gate: deny without run, pass after finish, deny after a new p
   // a transcript naming a different plan file denies
   fs.writeFileSync(transcript, `${JSON.stringify({ type: 'attachment', attachment: { type: 'plan_mode', planFilePath: path.join(SCRATCH, 'other-plan.md') } })}\n`);
   hook('claude', 'UserPromptSubmit', payload({ prompt: 'again' }));
-  cli('plan', ['finish', '--run', runId, '--plan', planFile]);
   assert.match(hook('claude', 'PreToolUse', payload()).output.hookSpecificOutput.permissionDecisionReason, /current plan file/);
 });
 
@@ -1892,7 +1877,6 @@ test('git gate heredocs: prose bodies with apostrophes and push: pass in both se
 test('adoption: root commits, merge refusal, multi-commit ancestor range, known publication', () => {
   const repo = makeRepo();
   const first = gitc(repo, 'rev-parse', 'HEAD');
-  // root commit
   assert.equal(code.adoptionCheck(repo, { baseArg: null, reason: 'evidence' }).baseSha, common.emptyTreeSha(repo));
   fs.writeFileSync(path.join(repo, 'a.txt'), 'a'); gitc(repo, 'add', '-A'); gitc(repo, 'commit', '-q', '-m', 'feat: a');
   fs.writeFileSync(path.join(repo, 'b.txt'), 'b'); gitc(repo, 'add', '-A'); gitc(repo, 'commit', '-q', '-m', 'feat: b');
@@ -1923,9 +1907,7 @@ test('adoption: root commits, merge refusal, multi-commit ancestor range, known 
   const linear = makeRepo();
   const root = gitc(linear, 'rev-parse', 'HEAD');
   fs.writeFileSync(path.join(linear, 'a.txt'), 'a'); gitc(linear, 'add', '-A'); gitc(linear, 'commit', '-q', '-m', 'feat: a');
-  const bare = path.join(SCRATCH, 'bare-pub.git');
-  gitc(SCRATCH, 'init', '-q', '--bare', '-b', 'main', bare);
-  gitc(linear, 'remote', 'add', 'origin', bare);
+  addOrigin(linear, 'bare-pub.git');
   gitc(linear, 'push', '-q', 'origin', 'main');
   fs.writeFileSync(path.join(linear, 'd.txt'), 'd'); gitc(linear, 'add', '-A'); gitc(linear, 'commit', '-q', '-m', 'feat: d');
   assert.equal(code.adoptionCheck(linear, { baseArg: null, reason: 'e' }).ok, true);
@@ -1963,7 +1945,6 @@ function startCodeRoundAndAttempt(runId, opts = {}) {
   assert.equal(pre.ok, true, JSON.stringify(pre));
   if (!opts.retry) code.startCodeRound(HOME, runId, pre);
   code.startCodeAttempt(HOME, runId, { retry: opts.retry === true });
-  return pre;
 }
 /** Record a verdict without findings through the CLI and return its answer. */
 function cleanVerdict(runId, round = 1) {
@@ -1995,9 +1976,6 @@ function fakeBackendCli() {
       fs.mkdirSync(out, { recursive: true });
       fs.writeFileSync(path.join(out, 'run.json'), JSON.stringify(doc));
       return { exitCode: 0, outDir: out, runLog: doc, stdout: '', stderr: '' };
-    }
-    export async function main(argv) {
-      await runReview({ outDir: argv[argv.indexOf('--out-dir') + 1] });
     }
   `);
   fakeCli = path.join(copy, 'scripts', 'debate.mjs');
@@ -2114,11 +2092,7 @@ test('code workflow: begin, commit, review with findings (withdrawn retained), f
   fs.writeFileSync(path.join(repo, 'app.py'), 'def avg(items):\n    total = sum(items)\n    return total / len(items) if items else 0\n\ndef neg(x):\n    return -x\n');
   const c2 = amendAll(repo);
   assert.notEqual(c1, c2);
-  fs.writeFileSync(verdictFile, JSON.stringify({ review_rating: 8, verdicts: [
-    { id: 'R1:F1', verdict: 'confirm', reason: 'real', evidence: 'app.py:3', change: 'guarded', fixed: true },
-    { id: 'R1:F2', verdict: 'discard', reason: 'not required', evidence: 'CLAUDE.md:1' },
-    { id: 'R1:D1', verdict: 'discard', reason: 'callers validate', evidence: 'app.py:2' },
-  ], contest_rulings: [], assumptions: [], missed: [], checks: [{ command: 'pytest', result: 'passed' }] }));
+  fs.writeFileSync(verdictFile, JSON.stringify(verdictDoc()));
   let v = cli('code', ['verdict', '--run', runId, '--round', '1', '--verdicts', verdictFile]).json;
   assert.equal(v.ok, true, JSON.stringify(v));
   assert.equal(v.next, 'continue');
@@ -2262,16 +2236,9 @@ test('blocked finish keeps ownership and receipts, requires an amended tree to r
 test('agreed stop, code: a non-blocking finding fixed by amendment with no_further_review stops and finishes passed with the amendment disclosed; blockers and unfixed withdrawn blockers continue', () => {
   const repo = makeRepo();
   const sid = 'sess-agreed-code';
-  const bare = path.join(SCRATCH, 'bare-agreed.git');
-  gitc(SCRATCH, 'init', '-q', '--bare', '-b', 'main', bare);
-  gitc(repo, 'remote', 'add', 'origin', bare);
+  addOrigin(repo, 'bare-agreed.git');
   hook('claude', 'SessionStart', hookPayload(sid, repo));
   const softenF1 = (d) => { for (const f of [...d.stages.main.doc.findings, ...d.stages.final.doc.findings]) if (f.id === 'F1') f.severity = 'non-blocking'; return d; };
-  const verdictDoc = (over = {}) => ({ review_rating: 8, verdicts: [
-    { id: 'R1:F1', verdict: 'confirm', reason: 'real', evidence: 'app.py:3', change: 'guarded', fixed: true },
-    { id: 'R1:F2', verdict: 'discard', reason: 'not required', evidence: 'CLAUDE.md:1' },
-    { id: 'R1:D1', verdict: 'discard', reason: 'callers validate', evidence: 'app.py:2' },
-  ], contest_rulings: [], assumptions: [], missed: [], checks: [{ command: 'pytest', result: 'passed' }], no_further_review: true, ...over });
   const cycle = (label, mutate, over, { mixed = false, amendText = `# fix ${label}\n`, extraFile = null } = {}) => {
     const b = cli('code', ['begin', '--seat', 'claude', '--session', sid, '--cwd', repo]).json;
     assert.equal(b.ok, true, JSON.stringify(b));
@@ -2288,7 +2255,7 @@ test('agreed stop, code: a non-blocking finding fixed by amendment with no_furth
     if (mixed) fs.writeFileSync(path.join(repo, 'CHANGELOG.md'), '- Updated averages.\n');
     const amended = amendAll(repo);
     const file = path.join(common.runDir(HOME, b.runId), 'v.json');
-    fs.writeFileSync(file, JSON.stringify(verdictDoc(over)));
+    fs.writeFileSync(file, JSON.stringify(verdictDoc({ no_further_review: true, ...over })));
     const v = cli('code', ['verdict', '--run', b.runId, '--round', '1', '--verdicts', file]).json;
     assert.equal(v.ok, true, JSON.stringify(v));
     return { runId: b.runId, amended, v };
@@ -2492,9 +2459,7 @@ test('only an amendment without code, agent instructions or secrets counts as do
 
 test('a push approved in a linked worktree is consumed only from that worktree', () => {
   const repo = makeRepo(), sid = 'sess-linked-push';
-  const bare = path.join(SCRATCH, 'bare-linked-push.git');
-  gitc(SCRATCH, 'init', '-q', '--bare', '-b', 'main', bare);
-  gitc(repo, 'remote', 'add', 'origin', bare);
+  addOrigin(repo, 'bare-linked-push.git');
   gitc(repo, 'push', '-q', 'origin', 'main');
   const linked = path.join(fs.realpathSync(SCRATCH), 'linked-push');
   gitc(repo, 'worktree', 'add', '-q', '-b', 'feature', linked);
@@ -2633,30 +2598,27 @@ test('code preflight: nothing_to_review, secrets (each pattern, redacted, includ
   fs.symlinkSync('clean.txt', path.join(repo, 'link.txt'));
   amendAll(repo);
   assert.equal(code.codePreflight(HOME, common.loadRun(HOME, b.runId), { skipLanes: true }).ok, true);
-  // hidden index flag
   gitc(repo, 'update-index', '--skip-worktree', 'crlf.txt');
   assert.match(code.codePreflight(HOME, common.loadRun(HOME, b.runId), { skipLanes: true }).reason, /skip-worktree/);
   gitc(repo, 'update-index', '--no-skip-worktree', 'crlf.txt');
-  // branch change
   gitc(repo, 'checkout', '-q', '-b', 'other');
   assert.match(code.codePreflight(HOME, common.loadRun(HOME, b.runId), { skipLanes: true }).reason, /branch changed/);
   gitc(repo, 'checkout', '-q', 'main');
   waive(b.runId);
-  // conflict
   b = begin();
   const base = gitc(repo, 'rev-parse', 'HEAD');
   fs.writeFileSync(path.join(repo, 'conf.txt'), 'main\n'); commitAll(repo, 'feat: conf');
   gitc(repo, 'checkout', '-q', '-b', 'feature2', base);
   fs.writeFileSync(path.join(repo, 'conf.txt'), 'feature\n'); commitAll(repo, 'feat: conf2');
   gitc(repo, 'checkout', '-q', 'main');
-  sh(repo, 'git', ['merge', 'feature2'], { allowFail: true });
+  assert.equal(spawnSync('git', ['merge', 'feature2'], { cwd: repo }).status, 1);
   assert.match(code.codePreflight(HOME, common.loadRun(HOME, b.runId), { skipLanes: true }).reason, /unmerged|not clean/);
   gitc(repo, 'merge', '--abort');
   waive(b.runId);
   // submodule: clean is fine, dirty inside the submodule is a warning only
   const sub = makeRepo('submodule-src');
   b = begin();
-  sh(repo, 'git', ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'vendor/sub']);
+  gitc(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'vendor/sub');
   commitAll(repo, 'feat: add submodule');
   let pre = code.codePreflight(HOME, common.loadRun(HOME, b.runId), { skipLanes: true });
   assert.equal(pre.ok, true, JSON.stringify(pre));
@@ -2700,9 +2662,7 @@ test('approvals refuse embedded credentials before printing or storing the push 
 test('push approval: exact command binding, consumption, replay, force/tags/mirror/extra refs, changed URL, same-tree different commit, late projection', () => {
   const repo = makeRepo();
   const sid = 'sess-push';
-  const bare = path.join(SCRATCH, 'bare-push.git');
-  gitc(SCRATCH, 'init', '-q', '--bare', '-b', 'main', bare);
-  gitc(repo, 'remote', 'add', 'origin', bare);
+  const bare = addOrigin(repo, 'bare-push.git');
   const begun = cli('code', ['begin', '--seat', 'claude', '--session', sid, '--cwd', repo]).json;
   fs.writeFileSync(path.join(repo, 'p.txt'), 'p\n');
   const sha = commitAll(repo, 'feat: p');

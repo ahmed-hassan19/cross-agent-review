@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
-import { PassThrough } from 'node:stream';
+import { fakeChild } from './helpers/fake-cli.mjs';
 import { agyEfforts, agyModels, claudeModels, codexModels, modelMenu } from '../skills/cross-agent-review/scripts/lib/model-catalog.mjs';
 
 test('model menus put CLI default first, then one current choice per family or tier, the configured one, and custom last', () => {
@@ -17,20 +16,6 @@ test('model menus put CLI default first, then one current choice per family or t
     assert.equal(menu[1].hint, undefined, name);
   }
 });
-
-const fakeChild = respond => {
-  const child = new EventEmitter();
-  child.stdout = new PassThrough();
-  child.calls = [];
-  child.stdin = { write: line => {
-    const message = JSON.parse(line);
-    child.calls.push(message);
-    const reply = respond(message);
-    if (reply) queueMicrotask(() => child.stdout.write(`${JSON.stringify(reply)}\n`));
-  } };
-  child.kill = () => { child.killed = true; };
-  return child;
-};
 
 test('Claude lists the account\'s versioned models through the initialize control request, never a turn', async () => {
   let spawned;

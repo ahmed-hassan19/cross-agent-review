@@ -27,6 +27,15 @@ export function commitAll(dir, message) {
   return git(dir, 'rev-parse', 'HEAD');
 }
 
+/** Write `files` (path to content) and commit them; returns the commit. */
+export function commitFiles(dir, message, files) {
+  for (const [rel, content] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), content);
+  }
+  return commitAll(dir, message);
+}
+
 /** A repository on `main` with one commit of `files`. The identity is stored in it, for commands that commit there themselves. */
 export function makeRepo(dir, files = { 'app.js': 'export const x = 1;\n' }) {
   fs.mkdirSync(dir, { recursive: true });

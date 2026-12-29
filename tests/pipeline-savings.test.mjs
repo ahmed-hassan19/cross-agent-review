@@ -15,7 +15,6 @@ import { makeTmp } from './helpers/repo.mjs';
 const CLI = path.resolve('skills/cross-agent-review/scripts/debate.mjs');
 for (const name of Object.keys(process.env)) if (/^(GIT_|DEBATE|CODEX_|CLAUDE_|OPENCODE_)/.test(name)) delete process.env[name];
 
-/** A folder with a `home` for run records, and the CLI working on it. */
 function setup(t) {
   const dir = makeTmp('debate-savings-');
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

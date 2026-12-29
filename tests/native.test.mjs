@@ -48,8 +48,11 @@ const fence = doc => `Here is my review.\n\`\`\`json\n${JSON.stringify(doc)}\n\`
 const submit = (request, { provider = request.provider, model = request.model === 'provider default' ? 'some-model' : request.model, extra = [] } = {}) =>
   ['native', 'submit', '--request', request.id, '--provider', provider, '--model', model, '--answer', '-', ...extra];
 const answer = (request, doc, options = {}) => ok(submit(request, options), { input: typeof doc === 'string' ? doc : fence(doc) });
-const wait = (kind, id, max = '20s') => run([kind, 'wait', '--run', id, '--max-wait', max, '--compact']);
-const waitDoc = (kind, id, max) => { const r = wait(kind, id, max); assert.ok(r.stdout, r.stderr); return JSON.parse(r.stdout); };
+const waitDoc = (kind, id, max = '20s') => {
+  const r = run([kind, 'wait', '--run', id, '--max-wait', max, '--compact']);
+  assert.ok(r.stdout, r.stderr);
+  return JSON.parse(r.stdout);
+};
 
 const makeRepo = name => createRepo(path.join(SCRATCH, name), { 'app.js': 'export const value = 1;\n' });
 function commit(dir, file, text) { fs.writeFileSync(path.join(dir, file), text); return commitAll(dir, `feat: ${file}`); }

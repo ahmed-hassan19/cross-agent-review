@@ -1,4 +1,3 @@
-// Moving an installation from before 1.0, when the skill was called cross-debate, to cross-agent-review.
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -8,7 +7,7 @@ import { install, prepareInstall, applyInstall } from '../bin/cross-agent-review
 import { hookEntries, mergeHooks, opencodePlugin } from '../skills/cross-agent-review/scripts/setup.mjs';
 import { repositoryScope } from '../skills/cross-agent-review/scripts/lib/common.mjs';
 import { readConfigFile } from '../skills/cross-agent-review/scripts/lib/config.mjs';
-import { makeFakeBin } from './helpers/fake-cli.mjs';
+import { makeFakeBin, setInstallerEnv } from './helpers/fake-cli.mjs';
 import { git, makeTmp } from './helpers/repo.mjs';
 
 const originalEnv = { ...process.env };
@@ -63,17 +62,12 @@ function installOld(hosts = HOSTS) {
     write(at(hookFile[host]), JSON.stringify(doc));
   }
 }
-/** Files of the hosts that still run something from the old folder. */
 const stillOld = () => Object.values(hookFile).filter(file => exists(at(file)) && read(at(file)).includes('skills/cross-debate/'));
 
 beforeEach(() => {
   home = makeTmp('cross-agent-review-upgrade-');
   makeFakeBin(home, { claude: '#!/bin/sh\nexit 99\n', codex: '#!/bin/sh\nexit 99\n' });
-  for (const key of Object.keys(process.env)) if (/^(GIT_|DEBATE|DELEGATE_|CODEX_|CLAUDE_|T3CODE_|ORCA_)/.test(key)) delete process.env[key];
-  Object.assign(process.env, {
-    HOME: home, CODEX_HOME: at('.codex'), CLAUDE_CONFIG_DIR: at('.claude'), XDG_CONFIG_HOME: at('.config'), DEBATE_HOME: at('state'),
-    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', PATH: at('bin'),
-  });
+  setInstallerEnv(home);
   oldSkill = at('.agents/skills/cross-debate'); newSkill = at('.agents/skills/cross-agent-review');
   legacyConfig = at('.config/cross-debate/config.json'); config = at('.config/cross-agent-review/config.json');
 });

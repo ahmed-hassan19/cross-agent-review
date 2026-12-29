@@ -88,7 +88,7 @@ function setup(t, { file = 'app.js' } = {}) {
     : ['review', '--run', runId, ...args], extraEnv);
   /** Run the review backend with the options a candidate review gives it, plus `opts`. */
   const backend = (opts) => {
-    const all = { local: true, repoDir: repo, base, globalLanesOnly: true, finalLane: 'review-final', candidate: { judge: true, singleReviewer: null }, native: null, outDir: fs.mkdtempSync(at('backend-')), ...opts };
+    const all = { local: true, repoDir: repo, base, finalLane: 'review-final', candidate: { judge: true, singleReviewer: null }, native: null, outDir: fs.mkdtempSync(at('backend-')), ...opts };
     const res = node(['--input-type=module', '-e', 'const { runReview } = await import(process.argv[1]); await runReview(JSON.parse(process.argv[2]), { quiet: true });', REVIEW, JSON.stringify(all)]);
     assert.equal(res.status, 0, res.stderr);
     return res.calls;

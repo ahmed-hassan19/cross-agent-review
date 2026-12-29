@@ -122,14 +122,11 @@ function onUserPromptSubmit({ host, seat, sessionId, cwd, input, home, env, gitO
   if (!scope.effective) return { output: null, note: 'outside automatic scope' };
   const key = sessionKey(seat, sessionId);
   const { identity } = scope;
-  let active = null;
-  if (identity) {
-    const ledger = updateLedger(home, identity, (l) => {
-      l.deferrals = l.deferrals.filter(d => !(d.sessionKey === key && d.generation < session.generation));
-      return l;
-    });
-    if (ownsCandidate(ledger.active, key)) active = ledger.active;
-  }
+  const ledger = updateLedger(home, identity, (l) => {
+    l.deferrals = l.deferrals.filter(d => !(d.sessionKey === key && d.generation < session.generation));
+    return l;
+  });
+  const active = ownsCandidate(ledger.active, key) ? ledger.active : null;
   // A reviewer another agent started must not cross-review the plan it is reviewing.
   claimReviewerSession(home, { promptText: input.promptText, seat, sessionId, ownRunId: active?.runId });
   const reviewing = isReviewerSession(home, seat, sessionId);
@@ -397,7 +394,6 @@ function candidateStop({ identity, ledger }, { home, key, generation, input, git
  * tell which session made them. The reminder asks for their review, and the push gate requires it.
  */
 function codeStopGate({ seat, sessionId, input, home, gitOpts, identity }) {
-  if (!identity) return { output: null, note: 'not a repository' };
   const key = sessionKey(seat, sessionId);
   const generation = loadSession(home, seat, sessionId)?.generation ?? 0;
   let note = 'no unfinished review of this session';

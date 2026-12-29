@@ -64,7 +64,6 @@ test('buildInlinedInputs prioritizes diff and commits over large standards, skip
   assert.ok(!res.text.includes(bigAgents));
   assert.ok(!res.text.includes('bad\0binary'));
 
-  // Zero cap disables inlining completely.
   const off = buildInlinedInputs({
     maxBytes: 0,
     entries: [{ relPath: '.debate-review/diff.patch', content: diff }],

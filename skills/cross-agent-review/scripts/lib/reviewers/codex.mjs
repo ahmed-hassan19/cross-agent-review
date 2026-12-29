@@ -1,13 +1,12 @@
 // codex.mjs — native read-only Codex CLI reviewer runner (`codex exec -s read-only`).
 // Node built-ins only (Node 18+, macOS/Linux).
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import {
   RESULT_SCHEMA, VERSION_PROBE_TIMEOUT_MS,
   SAFE_SHELL_MODEL, SAFE_SESSION, BARE_TOKEN,
-  parseDurationMs, writeJsonAtomic, readStderrTail, gitTouchedFiles,
+  reviewerTimeout, reviewerBrief, initRun, reviewerExitCode, probeFailure,
+  writeJsonAtomic, readStderrTail, gitTouchedFiles,
   probeVersionAsync, parseExtraArgs, runChildProcess,
 } from '../runner.mjs';
 import { withCliDefaults } from '../cli-defaults.mjs';
@@ -77,26 +76,11 @@ export async function runCodex({
   if (session !== null && !SAFE_SESSION.test(session)) {
     throw new Error('--session must be a shell-safe thread id (letters, digits, . _ : -)');
   }
-  const timeoutMs = timeout === null || timeout === undefined ? null : parseDurationMs(timeout);
-  if (timeout !== null && timeout !== undefined && timeoutMs === null) {
-    throw new Error(`--timeout "${timeout}" is invalid or too long; use a positive h/m/s duration no longer than about 24 days`);
-  }
+  const timeoutMs = reviewerTimeout(timeout);
 
-  const briefText = brief !== undefined ? brief : fs.readFileSync(briefPath, 'utf8');
-  if (!briefText.trim()) throw new Error('empty brief');
+  const briefText = reviewerBrief(brief, briefPath);
 
-  fs.mkdirSync(outDir, { recursive: true });
-  const run = {
-    startedAt,
-    eventsPath: path.join(outDir, 'events.jsonl'),
-    finalPath: path.join(outDir, 'final.txt'),
-    briefPath: path.join(outDir, 'brief.txt'),
-    stderrPath: path.join(outDir, 'stderr.txt'),
-    resultPath: path.join(outDir, 'result.json'),
-  };
-  fs.writeFileSync(run.briefPath, briefText, 'utf8');
-  fs.writeFileSync(run.eventsPath, '', 'utf8');
-  fs.writeFileSync(run.stderrPath, '', 'utf8');
+  const run = initRun(outDir, startedAt, briefText);
 
   const probeTimeoutMs = timeoutMs === null ? VERSION_PROBE_TIMEOUT_MS : Math.min(timeoutMs, VERSION_PROBE_TIMEOUT_MS);
   const probe = await probeVersionAsync('codex', probeTimeoutMs, env);
@@ -134,40 +118,11 @@ export async function runCodex({
     return doc;
   };
 
-  if (!probe.version && !probe.error) {
-    const result = writeResult({
-      status: 'codex_unavailable',
-      exitCode: 127,
-      signal: null,
-      threadId: null,
-      finalMessage: '',
-      touchedFiles: null,
+  if (!probe.version) {
+    return probeFailure({
+      label: 'Codex', hint: 'Install it (npm i -g @openai/codex) and run `codex login`.',
+      fields: { threadId: null }, probe, probeTimeoutMs, cwd, run, started, writeResult, inheritStderr,
     });
-    const msg = 'relay: `codex` not found on PATH. Install it (npm i -g @openai/codex) and run `codex login`.\n';
-    if (inheritStderr) process.stderr.write(msg);
-    return { exitCode: 127, signal: null, stderrTail: msg.trim(), result, seconds: Math.round((Date.now() - started) / 1000) };
-  }
-
-  if (probe.error) {
-    const timedOut = probe.error.code === 'ETIMEDOUT';
-    const stderr = String(probe.error.stderr || '').trim();
-    if (stderr) fs.writeFileSync(run.stderrPath, `${stderr}\n`, 'utf8');
-    const message = timedOut
-      ? `codex --version preflight timed out after ${probeTimeoutMs}ms; Codex was not dispatched`
-      : `codex --version preflight failed${Number.isInteger(probe.error.status) ? ` with exit ${probe.error.status}` : ''}; Codex was not dispatched`;
-    const exitCode = timedOut ? 124 : (Number.isInteger(probe.error.status) ? probe.error.status : 1);
-    const result = writeResult({
-      status: timedOut ? 'timeout' : 'failed',
-      exitCode,
-      signal: null,
-      threadId: null,
-      finalMessage: '',
-      touchedFiles: gitTouchedFiles(cwd),
-      stderrTail: readStderrTail(run.stderrPath),
-      error: message,
-    });
-    if (inheritStderr) process.stderr.write(`relay: ${message}\n`);
-    return { exitCode, signal: null, stderrTail: result.stderrTail.join('\n'), result, seconds: Math.round((Date.now() - started) / 1000) };
   }
 
   ({ cliDefaults, dials: { model = null, effort = null } } = await withCliDefaults('codex', dials, { env: userEnv, inheritStderr }));
@@ -230,8 +185,7 @@ export async function runCodex({
       }
       const finalMessage = fs.existsSync(run.finalPath) ? fs.readFileSync(run.finalPath, 'utf8').trim() : '';
       const succeeded = code === 0 && !watchdogFired;
-      const mapped = code ?? (signal && os.constants.signals[signal] ? 128 + os.constants.signals[signal] : 1);
-      const exitCode = succeeded ? 0 : (mapped === 0 ? 1 : mapped);
+      const exitCode = reviewerExitCode(code, signal, succeeded);
       const tail = succeeded ? [] : readStderrTail(run.stderrPath);
       const result = writeResult({
         status: succeeded ? 'completed' : (watchdogFired ? 'timeout' : 'failed'),
