@@ -299,7 +299,7 @@ export function readConfigFile(file = activeConfigPath()) {
   const raw = fs.readFileSync(file, 'utf8');
   const parsed = parseConfigDocument(raw, file);
   if (!parsed.ok) throw new Error(parsed.error);
-  return { path: file, document: parsed.document };
+  return { path: file, text: raw, document: parsed.document };
 }
 
 export function loadGlobalConfig(file = activeConfigPath()) {

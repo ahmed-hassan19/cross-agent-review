@@ -212,13 +212,13 @@ function handleProcessSignal(sig) {
   for (const entry of runs) {
     try { entry.onAbortStart(sig, exitCode); } catch { /* best effort */ }
   }
-  const timer = setTimeout(() => {
+  // The children may exit before cleanup, leaving this as the only live handle.
+  setTimeout(() => {
     for (const entry of runs) {
       try { entry.onAbortFinish(sig, exitCode); } catch { /* best effort */ }
     }
     process.exit(exitCode);
   }, 2000);
-  if (typeof timer.unref === 'function') timer.unref();
 }
 
 function attachSignalHandlers() {

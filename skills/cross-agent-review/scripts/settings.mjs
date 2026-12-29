@@ -1,14 +1,13 @@
 // settings.mjs — `debate.mjs settings`: change reviewers and options on one screen, or question by question where the
 // terminal cannot show it. Only a person at a terminal can run it.
-import fs from 'node:fs';
 import path from 'node:path';
-import { changeRepositoryScope, onPath, parseArgs, repositoryScope, resolveCwdArg, usage, writeAtomic } from './lib/common.mjs';
-import { CONFIG_VERSION, REVIEWER_CLIS, activeConfigPath, globalConfigPath, readConfigFile, writeConfigAtomic } from './lib/config.mjs';
+import { changeRepositoryScope, onPath, parseArgs, repositoryScope, resolveCwdArg, usage } from './lib/common.mjs';
+import { REVIEWER_CLIS, globalConfigPath } from './lib/config.mjs';
 import { installedApps } from './lib/apps.mjs';
 import { discoverModelCatalog } from './lib/model-catalog.mjs';
 import { canReadKeys, createPrompt, ignoringKeys } from './lib/prompt.mjs';
 import { configChanged, createState, laneNotes, projectChanged, runScreen } from './lib/settings-screen.mjs';
-import { chooseReviewers, installedHosts, requireTty } from './setup.mjs';
+import { chooseReviewers, installedHosts, openSettings, requireTty, settingsChanged, writeReviewerConfig } from './setup.mjs';
 
 const HELP = `debate.mjs settings — choose how many reviewers and which, backup, online checks and whether this project is reviewed
 
@@ -18,31 +17,22 @@ Usage:
 Everything it changes is in ~/.config/cross-agent-review/config.json, except the project switch (on and off).
 `;
 
-const readText = file => { try { return fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } };
-/** Which settings file is in use and what it says, to notice a change made while the screen is open. */
-export function openSettings() {
-  const file = activeConfigPath();
-  try { return { file, text: readText(file), config: readConfigFile(file)?.document ?? { version: CONFIG_VERSION } }; } catch (error) { throw usage(`${error.message}. Fix that file first.`); }
-}
+export { openSettings };
 
 /**
  * The project switch can be refused, for example during a review, and the disk can be full. So the new files are written
  * first, under other names, and only take their place once the project is switched.
  */
 export function saveSettings(state, opened, cwd) {
-  const isChanged = () => activeConfigPath() !== opened.file || readText(opened.file) !== opened.text;
-  if (isChanged()) throw usage('The settings file changed while this screen was open. Quit and open it again.');
+  if (settingsChanged(opened)) throw usage('The settings file changed while this screen was open. Quit and open it again.');
   const switchProject = () => { if (projectChanged(state)) changeRepositoryScope(cwd, state.reviewProject); };
   if (!configChanged(state)) { switchProject(); return; }
-  const file = globalConfigPath(), before = readText(file);
   let isSwitched = false;
   const switchFirst = () => {
     switchProject();
     isSwitched = projectChanged(state);
-    // The switch can wait for a lock, and somebody may have edited the file since.
-    if (isChanged()) throw usage('the settings file changed meanwhile. Quit and open it again.');
   };
-  try { writeConfigAtomic(file, state.config, before === null ? switchFirst : () => writeAtomic(`${file}.debate-bak`, before, switchFirst)); }
+  try { writeReviewerConfig(opened, state.config, switchFirst); }
   catch (error) {
     throw isSwitched ? usage(`Reviews are ${state.reviewProject ? 'on' : 'off'} for this project now, but nothing else was saved: ${error.message}`) : error;
   }

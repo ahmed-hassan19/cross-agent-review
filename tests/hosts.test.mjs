@@ -816,7 +816,25 @@ test('a debate reviewer that supplies new_findings as anything but an array is r
 
 // ---------- setup wizard ----------
 
-test('setup wizard writes native config.json on confirm and writes nothing on cancel', async t => {
+test('hook setup refuses to replace settings edited during confirmation', t => {
+  const write = process.stdout.write.bind(process.stdout);
+  t.mock.method(process.stdout, 'write', (chunk, ...rest) => typeof chunk === 'string' || write(chunk, ...rest));
+  const { file } = setup.hookEntries('cursor', CLI);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '{}');
+  const edited = '{"version":1}';
+  assert.throws(() => setup.hooksCommand({ agent: 'cursor', write: true }, () => {
+    fs.writeFileSync(file, edited);
+    return 'y';
+  }), /changed/);
+  assert.equal(fs.readFileSync(file, 'utf8'), edited);
+  assert.equal(fs.existsSync(`${file}.debate-bak`), false);
+  setup.hooksCommand({ agent: 'cursor', write: true }, () => 'y');
+  assert.equal(fs.readFileSync(`${file}.debate-bak`, 'utf8'), edited);
+  assert.ok(JSON.parse(fs.readFileSync(file, 'utf8')).hooks.beforeShellExecution.length);
+});
+
+test('setup wizard and reviewer defaults preserve concurrent edits and back up confirmed changes', async t => {
   const saved = { PATH: process.env.PATH, HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
   const scratch = fs.mkdtempSync(path.join(SCRATCH, 'setup-'));
   const xdg = path.join(scratch, 'xdg');
@@ -834,16 +852,43 @@ test('setup wizard writes native config.json on confirm and writes nothing on ca
     assert.equal(await setup.runSetup(cancelUi), 0);
     assert.equal(fs.existsSync(file), false);
 
-    let confirmCount = 0;
-    const acceptUi = {
-      intro() {}, note() {}, outro() {}, log: { info() {}, warn() {} }, isCancel: () => false,
-      select: async ({ initialValue }) => initialValue ?? 'default', confirm: async () => (++confirmCount === 1), cancel() {},
-    };
     // Text like ✓ in a test's output can crash the test runner of Node 22: https://github.com/nodejs/node/issues/65934
     // The runner's own messages are buffers and still get through.
     const write = process.stdout.write.bind(process.stdout);
     const quiet = t.mock.method(process.stdout, 'write', (chunk, ...rest) => typeof chunk === 'string' || write(chunk, ...rest));
-    await setup.runSetup(acceptUi);
+    const original = JSON.stringify({ version: 'cross-agent-review.config.v1' });
+    const edited = original + '\n';
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, original);
+    const edit = () => fs.writeFileSync(file, edited);
+    let message;
+    const staleUi = {
+      ...cancelUi, cancel: text => { message = text; }, confirm: async () => true,
+      select: async question => { edit(); return cancelUi.select(question); },
+    };
+    assert.equal(await setup.runSetup(staleUi), 1);
+    assert.match(message, /changed/);
+    assert.equal(fs.readFileSync(file, 'utf8'), edited);
+    assert.equal(fs.existsSync(`${file}.debate-bak`), false);
+
+    const legacy = path.join(xdg, 'cross-debate', 'config.json');
+    fs.mkdirSync(path.dirname(legacy), { recursive: true });
+    fs.renameSync(file, legacy);
+    await assert.rejects(setup.reviewersCommand({ write: true }, () => { edit(); return 'y'; }), /changed/);
+    assert.equal(fs.readFileSync(file, 'utf8'), edited);
+    assert.equal(fs.existsSync(`${file}.debate-bak`), false);
+
+    let confirmCount = 0;
+    await setup.runSetup({
+      ...cancelUi, cancel: text => { message = text; }, confirm: async () => ++confirmCount === 1 ? true : CANCEL,
+    });
+    assert.match(message, /already written/);
+    assert.equal(fs.readFileSync(`${file}.debate-bak`, 'utf8'), edited);
+    // A fresh setup can still finish without installing any hooks.
+    fs.unlinkSync(file);
+    fs.unlinkSync(legacy);
+    confirmCount = 0;
+    await setup.runSetup({ ...cancelUi, confirm: async () => ++confirmCount === 1 });
     quiet.mock.restore();
     const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.equal(doc.version, 'cross-agent-review.config.v1');

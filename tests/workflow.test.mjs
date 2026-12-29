@@ -206,6 +206,9 @@ test('failure diagnostics classify and redact results, while served-model identi
   const noRoute = { status: 'failed', finalMessage: '', eventsPath, isolated: true };
   assert.match(recovery.failureDetails(noRoute, 'relay').resetHint, /opencodeKeepPlugins in .*config\.json/);
   assert.equal(recovery.failureDetails({ ...noRoute, isolated: false }, 'relay').resetHint, null, 'only an isolated run gets the keep-plugin hint');
+  assert.doesNotMatch(recovery.diagnostic('HTTPS://sample-marker@example.test https:///sample-marker@example.test'), /sample-marker/);
+  assert.doesNotMatch(recovery.diagnostic('\x1b[31mhttps://user:sample-marker@example.test'), /sample-marker/);
+  assert.doesNotMatch(recovery.diagnostic('https://example.test/r?access_%74oken=sample-marker'), /sample-marker/);
   assert.equal(recovery.diagnostic('x'.repeat(3000)).length, 2048);
   const dir = path.join(SCRATCH, 'identity');
   writeRelayResult(dir, { extra: { model: 'requested-alias' } });
@@ -2662,6 +2665,36 @@ test('code preflight: nothing_to_review, secrets (each pattern, redacted, includ
   pre = code.codePreflight(HOME, common.loadRun(HOME, b.runId), { skipLanes: true });
   assert.equal(pre.ok, true, JSON.stringify(pre));
   assert.match(pre.warnings.join(' '), /dirty submodule/);
+});
+
+test('approvals refuse embedded credentials before printing or storing the push URL', () => {
+  const repo = makeRepo();
+  gitc(repo, 'remote', 'add', 'origin', 'git@example.test:o/r.git');
+  const { runId } = cli('code', ['begin', '--seat', 'claude', '--session', 'sess-url', '--cwd', repo]).json;
+  fs.writeFileSync(path.join(repo, 'topic.txt'), 'topic');
+  commitAll(repo, 'fix: destination');
+  cli('code', ['waive', '--run', runId, '--reason', 'user approved trivial change']);
+  const args = ['--remote', 'origin', '--ref', 'refs/heads/topic', '--reason', 'user approved: update topic'];
+  const push = () => cli('code', ['approve-push', '--run', runId, ...args]);
+  const remove = () => cli('code', ['approve-delete', '--cwd', repo, '--pr', 'https://github.com/o/r/pull/7', ...args]);
+  for (const url of [
+    'https://user:sample-marker@example.test/o/r.git', 'HTTP://sample-marker@example.test/o/r.git',
+    'https:///sample-marker@example.test/o/r.git', 'ssh://git:sample-marker@example.test/o/r.git',
+    'custom://user:sample-marker@example.test/o/r.git', 'https://example.test/o/r.git?access_%74oken=sample-marker',
+  ]) {
+    gitc(repo, 'remote', 'set-url', '--push', 'origin', url);
+    for (const result of [push(), remove()]) {
+      assert.doesNotMatch(result.stdout + result.stderr, /sample-marker/);
+      assert.equal(result.status, 2);
+      assert.match(result.json.error.message, /credential/);
+    }
+  }
+  assert.deepEqual(common.loadRun(HOME, runId).approvals, []);
+  assert.doesNotMatch(JSON.stringify(common.loadLedger(HOME, common.repoIdentity(repo).repoKey)), /sample-marker/);
+  for (const url of ['git@example.test:o/r.git', 'ssh://git@example.test/o/r.git']) {
+    gitc(repo, 'remote', 'set-url', '--push', 'origin', url);
+    assert.equal(push().json.approval.pushUrl, url);
+  }
 });
 
 test('push approval: exact command binding, consumption, replay, force/tags/mirror/extra refs, changed URL, same-tree different commit, late projection', () => {
