@@ -8,7 +8,7 @@ import { install, uninstall, prepareInstall, prepareUninstall, applyInstall, mer
 import { applyReviewerPairs, hookEntries, chooseReviewers, defaultReviewers, proposeDefaultConfig, reviewerWarnings } from '../skills/cross-agent-review/scripts/setup.mjs';
 import { markReviewing, shellQuote, resetOpencodeMajor } from '../skills/cross-agent-review/scripts/lib/common.mjs';
 import { materializeConfig } from '../skills/cross-agent-review/scripts/lib/config.mjs';
-import { makeFakeBin } from './helpers/fake-cli.mjs';
+import { makeFakeBin, setInstallerEnv } from './helpers/fake-cli.mjs';
 import { git, makeTmp } from './helpers/repo.mjs';
 
 const originalEnv = { ...process.env };
@@ -53,12 +53,7 @@ beforeEach(() => {
   home = makeTmp('cross-agent-review-installer-');
   const stub = '#!/bin/sh\ncase "$*" in app-server*|*--no-session-persistence*) ;; *) printf called > "$HOME/cli-called" ;; esac\nexit 99\n';
   addClis({ claude: stub, codex: stub });
-  for (const key of Object.keys(process.env)) if (/^(GIT_|DEBATE|DELEGATE_|CODEX_|CLAUDE_|T3CODE_|ORCA_)/.test(key)) delete process.env[key];
-  Object.assign(process.env, {
-    HOME: home, CODEX_HOME: path.join(home, '.codex'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
-    XDG_CONFIG_HOME: path.join(home, '.config'), DEBATE_HOME: path.join(home, 'state'),
-    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', PATH: path.join(home, 'bin'),
-  });
+  setInstallerEnv(home);
   resetOpencodeMajor();
   target = path.join(home, '.agents/skills/cross-agent-review');
   config = path.join(home, '.config/cross-agent-review/config.json');

@@ -1,13 +1,13 @@
 // claude.mjs — native read-only Claude Code CLI reviewer runner (`claude -p --permission-mode plan`).
 // Node built-ins only (Node 18+, macOS/Linux).
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { CLAUDE_EFFORT } from '../config.mjs';
 import {
   RESULT_SCHEMA, SAFE_CLAUDE_MODEL, SAFE_SESSION,
-  parseDurationMs, writeJsonAtomic, readStderrTail, gitTouchedFiles,
+  reviewerTimeout, reviewerBrief, initRun, reviewerExitCode, streamFailureHandlers,
+  writeJsonAtomic, readStderrTail, gitTouchedFiles,
   findBinaryOnPath, probeVersionAsync, makeEventScanner,
   captureReadOnlyTripwire, evaluateReadOnlyTripwire,
   parseExtraArgs, runChildProcess,
@@ -27,7 +27,6 @@ function eventSessionId(event) {
 }
 
 function handleEvent(event, state, run) {
-  if (!event || typeof event !== 'object') return;
   const sessionId = eventSessionId(event);
   if (typeof sessionId === 'string' && sessionId) state.sessionId = sessionId;
 
@@ -98,29 +97,13 @@ export async function runClaude({
   if (session !== null && !SAFE_SESSION.test(session)) {
     throw new Error('--session contains unsupported characters (allowed: letters, digits, . _ : -)');
   }
-  const timeoutMs = timeout === null || timeout === undefined ? null : parseDurationMs(timeout);
-  if (timeout !== null && timeout !== undefined && timeoutMs === null) {
-    throw new Error(`--timeout "${timeout}" is invalid or too long; use a positive h/m/s duration no longer than about 24 days`);
-  }
+  const timeoutMs = reviewerTimeout(timeout);
 
-  const briefText = brief !== undefined ? brief : fs.readFileSync(briefPath, 'utf8');
-  if (!briefText.trim()) throw new Error('empty brief');
+  const briefText = reviewerBrief(brief, briefPath);
 
-  fs.mkdirSync(outDir, { recursive: true });
-  const run = {
-    startedAt,
-    outDir,
-    briefPath: path.join(outDir, 'brief.txt'),
-    eventsPath: path.join(outDir, 'events.jsonl'),
-    finalPath: path.join(outDir, 'final.txt'),
-    stderrPath: path.join(outDir, 'stderr.txt'),
-    settingsPath: path.join(outDir, 'profile.json'),
-    resultPath: path.join(outDir, 'result.json'),
-  };
-  fs.writeFileSync(run.briefPath, briefText, 'utf8');
-  fs.writeFileSync(run.eventsPath, '', 'utf8');
+  const run = initRun(outDir, startedAt, briefText);
+  run.settingsPath = path.join(outDir, 'profile.json');
   fs.writeFileSync(run.finalPath, '', 'utf8');
-  fs.writeFileSync(run.stderrPath, '', 'utf8');
   fs.writeFileSync(run.settingsPath, `${JSON.stringify({ disableClaudeAiConnectors: true, permissions: { deny: [] } }, null, 2)}\n`, 'utf8');
 
   const excludedPaths = [run.briefPath, run.eventsPath, run.finalPath, run.stderrPath, run.settingsPath, run.resultPath];
@@ -182,7 +165,8 @@ export async function runClaude({
   };
 
   const binary = findBinaryOnPath('claude', childEnv, cwd);
-  if (!binary) {
+  const probe = binary ? await probeVersionAsync(binary, 15_000, childEnv) : null;
+  if (!binary || (!probe.version && !probe.error)) {
     const result = writeResult({
       status: 'claude_unavailable',
       exitCode: 127,
@@ -190,21 +174,9 @@ export async function runClaude({
       finalMessage: '',
       touchedFiles: gitTouchedFiles(cwd),
     });
-    const msg = 'relay: `claude` not found on PATH. Install Claude Code and run `claude auth login`.\n';
-    if (inheritStderr) process.stderr.write(msg);
+    const msg = binary ? '' : 'relay: `claude` not found on PATH. Install Claude Code and run `claude auth login`.\n';
+    if (inheritStderr && msg) process.stderr.write(msg);
     return { exitCode: 127, signal: null, stderrTail: msg.trim(), result, seconds: Math.round((Date.now() - started) / 1000) };
-  }
-
-  const probe = await probeVersionAsync(binary, 15_000, childEnv);
-  if (!probe.version && !probe.error) {
-    const result = writeResult({
-      status: 'claude_unavailable',
-      exitCode: 127,
-      signal: null,
-      finalMessage: '',
-      touchedFiles: gitTouchedFiles(cwd),
-    });
-    return { exitCode: 127, signal: null, stderrTail: '', result, seconds: Math.round((Date.now() - started) / 1000) };
   }
   claudeVersion = probe.version || 'unknown';
 
@@ -225,39 +197,13 @@ export async function runClaude({
       fs.appendFileSync(run.eventsPath, chunk);
       scan(stdoutDecoder.write(chunk));
     },
-    onAbortBuild(sig, exitCode) {
-      writeResult({
-        status: 'aborted',
-        exitCode,
-        signal: sig,
-        finalMessage: state.finalMessage,
-        touchedFiles: gitTouchedFiles(cwd),
-        stderrTail: readStderrTail(run.stderrPath),
-        error: `the relay was killed by ${sig}; claude was terminated with it — inspect the working tree before re-dispatching`,
-      });
-    },
-    onErrorBuild(err) {
-      const unavailable = err && err.code === 'ENOENT';
-      const tail = unavailable ? [] : readStderrTail(run.stderrPath);
-      const exitCode = unavailable ? 127 : 1;
-      const result = writeResult({
-        status: unavailable ? 'claude_unavailable' : 'failed',
-        exitCode,
-        signal: null,
-        finalMessage: state.finalMessage,
-        touchedFiles: gitTouchedFiles(cwd),
-        ...(unavailable ? {} : { stderrTail: tail }),
-        error: String(err?.message ?? err),
-      });
-      return { exitCode, signal: null, stderrTail: tail.join('\n'), result };
-    },
+    ...streamFailureHandlers('claude', { writeResult, cwd, run, state }),
     onCloseBuild({ code, signal, watchdogFired }) {
       scan(stdoutDecoder.end());
       const missingResult = !state.sawResult;
       const terminalError = state.resultIsError || missingResult;
       const succeeded = code === 0 && !watchdogFired && !terminalError;
-      const mapped = code ?? (signal && os.constants.signals[signal] ? 128 + os.constants.signals[signal] : 1);
-      const exitCode = succeeded ? 0 : (mapped === 0 ? 1 : mapped);
+      const exitCode = reviewerExitCode(code, signal, succeeded);
       const status = succeeded ? 'completed' : (watchdogFired ? 'timeout' : 'failed');
       let error = null;
       if (watchdogFired) {

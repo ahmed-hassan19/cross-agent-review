@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
-import { PassThrough } from 'node:stream';
+import { fakeChild } from './helpers/fake-cli.mjs';
 import { codexHookStatus, trustCodexHooks } from '../skills/cross-agent-review/scripts/lib/codex-hooks.mjs';
 
 const EVENTS = ['PreToolUse', 'SessionStart', 'UserPromptSubmit', 'Stop'];
@@ -16,12 +15,7 @@ const others = [
 
 /** A fake app-server: `lists` answers successive hooks/list calls; `reply` overrides any response. An é arrives in two chunks. */
 function appServer({ lists = [], reply = () => undefined } = {}) {
-  const child = new EventEmitter();
-  child.stdout = new PassThrough();
-  child.calls = [];
-  child.stdin = { write: line => {
-    const message = JSON.parse(line);
-    child.calls.push(message);
+  return fakeChild(message => {
     if (message.id === undefined) return;
     let response = reply(message);
     if (response === undefined) {
@@ -29,12 +23,8 @@ function appServer({ lists = [], reply = () => undefined } = {}) {
       else if (message.method === 'hooks/list') response = { id: message.id, result: { data: [{ hooks: lists.shift() ?? [] }] } };
       else if (message.method === 'config/batchWrite') response = { id: message.id, result: { status: 'ok' } };
     }
-    if (!response) return;
-    const bytes = Buffer.from(`${JSON.stringify(response)}\n`), split = bytes.indexOf('é') + 1;
-    queueMicrotask(() => { child.stdout.write(bytes.subarray(0, split)); child.stdout.write(bytes.subarray(split)); });
-  } };
-  child.kill = () => { child.killed = true; };
-  return child;
+    return response;
+  });
 }
 const methods = child => child.calls.map(call => call.method);
 

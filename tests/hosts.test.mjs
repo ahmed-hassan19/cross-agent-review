@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { makeFakeBin } from './helpers/fake-cli.mjs';
 import { commitAll, git, makeRepo, makeTmp } from './helpers/repo.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -14,7 +15,6 @@ const CLI = path.join(SCRIPTS, 'debate.mjs');
 const SCRATCH = makeTmp('debate-hosts-');
 const HOME = path.join(SCRATCH, 'debate-home');
 const XDG = path.join(SCRATCH, 'xdg');
-const BIN = path.join(SCRATCH, 'bin');
 
 process.env.HOME = path.join(SCRATCH, 'user-home');
 fs.mkdirSync(process.env.HOME, { recursive: true });
@@ -25,12 +25,7 @@ process.env.GIT_CONFIG_GLOBAL = '/dev/null';
 process.env.GIT_CONFIG_SYSTEM = '/dev/null';
 fs.mkdirSync(path.join(XDG, 'cross-agent-review'), { recursive: true });
 fs.copyFileSync(path.join(HERE, 'fixtures', 'lane-config.json'), path.join(XDG, 'cross-agent-review', 'config.json'));
-fs.mkdirSync(BIN, { recursive: true });
-for (const tool of ['git', 'sh', 'env']) {
-  const r = spawnSync('which', [tool], { encoding: 'utf8' });
-  if (r.status === 0) fs.symlinkSync(r.stdout.trim(), path.join(BIN, tool));
-}
-fs.symlinkSync(process.execPath, path.join(BIN, 'node'));
+const BIN = makeFakeBin(SCRATCH);
 process.env.PATH = `${BIN}:/usr/bin:/bin`;
 
 const common = await import(path.join(SCRIPTS, 'lib', 'common.mjs'));
@@ -176,12 +171,11 @@ async function opencodePluginModule(name, major, cli = CLI) {
   fs.writeFileSync(file, setup.opencodePlugin(cli, major));
   return import(pathToFileURL(file).href);
 }
-/** Load the 2.x plugin against a minimal ctx without session hooks and return its tool and shell hooks. */
-async function opencode2Hooks(name, directory, cli) {
+async function opencode2Hooks(name, directory, cli, session) {
   const registered = {};
   const hook = domain => async (event, fn) => { registered[`${domain}.${event}`] = fn; };
-  await (await opencodePluginModule(name, 2, cli)).default.setup({ location: { directory }, tool: { hook: hook('tool') }, shell: { hook: hook('shell') } });
-  return { tool: registered['tool.execute.before'], after: registered['tool.execute.after'], shell: registered['shell.create.before'] };
+  await (await opencodePluginModule(name, 2, cli)).default.setup({ session, location: { directory }, tool: { hook: hook('tool') }, shell: { hook: hook('shell') } });
+  return { registered, tool: registered['tool.execute.before'], after: registered['tool.execute.after'], shell: registered['shell.create.before'] };
 }
 /** The returned call runs one shell tool call through both hooks; without tool, only the shell hook runs. */
 async function opencode2Shell(name, directory, cli) {
@@ -308,9 +302,7 @@ test('the OpenCode 2.x Git gate survives when session hooks are missing, refuse 
     return () => registered['shell.create.before']({ command: 'git push origin main', cwd: repo, timeout: 0, shell: '/bin/sh', env: {} });
   };
   for (const session of [undefined, { hook: async (name) => { throw new Error(`unknown hook ${name}`); } }]) {
-    const registered = {};
-    const hook = domain => async (event, fn) => { registered[`${domain}.${event}`] = fn; };
-    await (await opencodePluginModule('plugin-v2-old', 2)).default.setup({ location: { directory: repo }, tool: { hook: hook('tool') }, shell: { hook: hook('shell') }, session });
+    const { registered } = await opencode2Hooks('plugin-v2-old', repo, undefined, session);
     assert.throws(push(registered), /unsupported push command/);
   }
   const oc = await opencode2Sessions('plugin-v2-failing', {}); // session.get throws for an unknown session

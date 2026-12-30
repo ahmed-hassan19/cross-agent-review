@@ -1,12 +1,12 @@
 // agy.mjs — native read-only Antigravity CLI reviewer runner (`agy` stream-json with explicit deny rules).
 // Node built-ins only (Node 18+, macOS/Linux).
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import {
   RESULT_SCHEMA, SAFE_SHELL_MODEL, SAFE_SESSION, BARE_TOKEN,
-  parseDurationMs, writeJsonAtomic, readStderrTail, gitTouchedFiles,
+  reviewerTimeout, reviewerBrief, initRun, reviewerExitCode, streamFailureHandlers,
+  writeJsonAtomic, readStderrTail, gitTouchedFiles,
   findBinaryOnPath, probeVersionAsync, makeEventScanner,
   captureReadOnlyTripwire, evaluateReadOnlyTripwire,
   parseExtraArgs, runChildProcess,
@@ -49,7 +49,6 @@ function errorText(error) {
 }
 
 function handleEvent(event, state, run) {
-  if (!event || typeof event !== 'object') return;
   const step = event.step_update;
   if (event.event === 'step_update' && step?.usage) state.stepUsage.set(step.step_index, step.usage);
   if (event.event !== 'result' || !event.result) return;
@@ -120,33 +119,18 @@ export async function runAgy({
   if (session !== null && !SAFE_SESSION.test(session)) {
     throw new Error('--session contains unsupported characters (allowed: letters, digits, . _ : -)');
   }
-  const timeoutMs = timeout === null || timeout === undefined ? null : parseDurationMs(timeout);
-  if (timeout !== null && timeout !== undefined && timeoutMs === null) {
-    throw new Error(`--timeout "${timeout}" is invalid or too long; use a positive h/m/s duration no longer than about 24 days`);
-  }
-  const briefText = brief !== undefined ? brief : fs.readFileSync(briefPath, 'utf8');
-  if (!briefText.trim()) throw new Error('empty brief');
+  const timeoutMs = reviewerTimeout(timeout);
+  const briefText = reviewerBrief(brief, briefPath);
 
   const launchers = agyWorkspaceLaunchers(cwd);
   if (launchers.length) {
     throw new Error(`agy refused: it would run this repository's own hooks, MCP servers or plugins, and has no way to turn them off (${launchers.join(', ')}). Use another reviewer here.`);
   }
 
-  fs.mkdirSync(outDir, { recursive: true });
   fs.mkdirSync(geminiDir, { recursive: true, mode: 0o700 });
-  const run = {
-    startedAt,
-    briefPath: path.join(outDir, 'brief.txt'),
-    eventsPath: path.join(outDir, 'events.jsonl'),
-    finalPath: path.join(outDir, 'final.txt'),
-    stderrPath: path.join(outDir, 'stderr.txt'),
-    settingsPath: path.join(outDir, 'profile.json'),
-    resultPath: path.join(outDir, 'result.json'),
-  };
-  fs.writeFileSync(run.briefPath, briefText, 'utf8');
-  fs.writeFileSync(run.eventsPath, '', 'utf8');
+  const run = initRun(outDir, startedAt, briefText);
+  run.settingsPath = path.join(outDir, 'profile.json');
   fs.writeFileSync(run.finalPath, '', 'utf8');
-  fs.writeFileSync(run.stderrPath, '', 'utf8');
   fs.writeFileSync(run.settingsPath, `${JSON.stringify(AGY_SETTINGS, null, 2)}\n`, 'utf8');
 
   const tripwire = captureReadOnlyTripwire(cwd, [run.briefPath, run.eventsPath, run.finalPath, run.stderrPath, run.settingsPath, run.resultPath]);
@@ -225,32 +209,7 @@ export async function runAgy({
       fs.appendFileSync(run.eventsPath, chunk);
       scan(stdoutDecoder.write(chunk));
     },
-    onAbortBuild(sig, exitCode) {
-      writeResult({
-        status: 'aborted',
-        exitCode,
-        signal: sig,
-        finalMessage: state.finalMessage,
-        touchedFiles: gitTouchedFiles(cwd),
-        stderrTail: readStderrTail(run.stderrPath),
-        error: `the relay was killed by ${sig}; agy was terminated with it — inspect the working tree before re-dispatching`,
-      });
-    },
-    onErrorBuild(err) {
-      const unavailable = err && err.code === 'ENOENT';
-      const tail = unavailable ? [] : readStderrTail(run.stderrPath);
-      const exitCode = unavailable ? 127 : 1;
-      const result = writeResult({
-        status: unavailable ? 'agy_unavailable' : 'failed',
-        exitCode,
-        signal: null,
-        finalMessage: state.finalMessage,
-        touchedFiles: gitTouchedFiles(cwd),
-        ...(unavailable ? {} : { stderrTail: tail }),
-        error: String(err?.message ?? err),
-      });
-      return { exitCode, signal: null, stderrTail: tail.join('\n'), result };
-    },
+    ...streamFailureHandlers('agy', { writeResult, cwd, run, state }),
     onCloseBuild({ code, signal, watchdogFired }) {
       scan(stdoutDecoder.end());
       let error = null;
@@ -264,8 +223,7 @@ export async function runAgy({
         error = `agy returned an empty response${state.deniedActions.length ? `; denied actions: ${state.deniedActions.join(', ')}` : ''}`;
       }
       const succeeded = code === 0 && error === null;
-      const mapped = code ?? (signal && os.constants.signals[signal] ? 128 + os.constants.signals[signal] : 1);
-      const exitCode = succeeded ? 0 : (mapped === 0 ? 1 : mapped);
+      const exitCode = reviewerExitCode(code, signal, succeeded);
       const tail = succeeded ? [] : readStderrTail(run.stderrPath);
       const result = writeResult({
         status: succeeded ? 'completed' : (watchdogFired ? 'timeout' : 'failed'),

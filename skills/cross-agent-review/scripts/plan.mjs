@@ -14,11 +14,12 @@ import {
   parseDuration, splitPlan, checkReceipt, renderWithBlock, runRelayAsync, spawnDetached, waitForStart, codexIsolationEnabled,
   addUsage, emptyUsage, planBaseLanes, planLaneNames, relocateResultPaths,
   repoIdentity, headSha, usageFromRelayDir, extractJson, validatePlanReview, validateVerdictDoc, verdictDeclaresChange, missedDeclaresChange,
-  orchestratorUsageFromTranscript, upsertStatsRow, statsRowFromRun, statsCommand, parseArgs, loadLaneConfig, readSettings, planSessionReuseEnabled,
+  orchestratorUsageFromTranscript, upsertStatsRow, statsRowFromRun, statsCommand, parseArgs, loadLaneConfig, readVerdictArgs, planSessionReuseEnabled,
 } from './lib/common.mjs';
 import {
   failureDetails, isRateLimitedFailoverEligible, failReviewAttempt as failAttempt, needsUserDecision, validateResume, authorizeResume,
   recordSelfReview, requireFinishDecision, resolveReviewOverride, resolveFallbackChain, reviewTooling, modelIdentity, orchestratorModel,
+  nextReviewAttempt, runningAttempt, recordInternalFailure,
   currentRound, currentAttempt, setAttemptPid, waitForReview, extractTerminalEventErrors, normalizeStderrTail,
 } from './lib/recovery.mjs';
 import { prepareJudge, judgeAttempt, judgeDoc, failJudge, setJudgePid, runJudgeAttempt, validateJudgeRulings } from './lib/plan-judge.mjs';
@@ -127,11 +128,9 @@ export function planPreflight(seat, cwd, override = null, home = debateHome()) {
   if (!SEATS.includes(seat)) return { ok: false, reason: `unsupported seat ${seat}` };
   if (!fs.existsSync(TEMPLATE_PATH)) return { ok: false, reason: `missing brief template ${TEMPLATE_PATH}` };
   let config;
-  let settings;
   let lanes;
   try {
     config = loadLaneConfig(cwd);
-    settings = readSettings(home);
     lanes = planLaneNames(seat, config);
   } catch (e) { return { ok: false, reason: `lane configuration: ${e.message}` }; }
   const baseLanes = planBaseLanes(config.mode);
@@ -144,7 +143,7 @@ export function planPreflight(seat, cwd, override = null, home = debateHome()) {
       const selected = resolveReviewOverride(cwd, lane, { config });
       const fallbacks = resolveFallbackChain(cwd, lane, {
         config,
-        settings,
+        settings: config.settings,
         seatBaseLane: baseLanes[i],
         allowInheritance: !isOverride && lane !== baseLanes[i],
         primaryImplementer: selected.reviewer.implementer,
@@ -349,19 +348,7 @@ export function startAttempt(home, runId, reviewerInput, { retry = false, resume
       if (resume.reviewerLane) run.reviewerLane = resume.reviewerLane;
     }
     run.orchestratorModel = orchestratorModel(home, run);
-    const round = currentRound(run);
-    if (!round) throw usage('no open round');
-    const last = currentAttempt(round);
-    if (retry) {
-      if (run.status !== 'review_failed' || !last || last.status !== 'failed') throw usage(`run ${runId} has no failed attempt to retry`);
-      if (run.retryUsed) throw usage(`run ${runId} already used its single retry`);
-      run.retryUsed = true;
-    } else if (last && last.status === 'running') {
-      throw usage(`attempt ${last.attempt} of round ${round.round} is still running (pid ${last.pid})`);
-    } else if (run.status !== 'round_open') {
-      throw usage(`run ${runId} is ${run.status}; use --retry for a failed attempt or --plan for a new round`);
-    }
-    const attemptNo = round.attempts.length + 1;
+    const { round, attemptNo } = nextReviewAttempt(run, retry);
     const dir = relativeAttemptDir(round.round, attemptNo);
     fs.mkdirSync(path.join(runDir(home, runId), dir), { recursive: true, mode: 0o700 });
     round.attempts.push({ attempt: attemptNo, resumed: Boolean(resume), status: 'running', startedAt: nowIso(), finishedAt: null, pid: null, dir, native, reviewer: reviewers[0], reviewers, agents: [], coverage: null, usage: null, cost: null, seconds: null, reviewerSessionId: null, error: null, failure: null, warnings: [] });
@@ -532,11 +519,7 @@ function stripReviewerFallbacks(reviewer) {
 /** Read one or more relay artifact directories into the run. Rejects stale round/attempt references. */
 export function ingestPlanReview(home, runId, roundNo, attemptNo, relayInput, options = {}) {
   return updateRun(home, runId, (run) => {
-    const round = run.rounds[roundNo - 1];
-    const attempt = round && round.attempts[attemptNo - 1];
-    if (!round || !attempt) throw usage(`unknown round ${roundNo} attempt ${attemptNo}`);
-    if (roundNo !== run.rounds.length || attemptNo !== round.attempts.length) throw usage(`stale update: round ${roundNo} attempt ${attemptNo} is not current`);
-    if (attempt.status !== 'running') throw usage(`attempt ${attemptNo} of round ${roundNo} is already ${attempt.status}`);
+    const { round, attempt } = runningAttempt(run, roundNo, attemptNo);
     const reviewers = reviewersForAttempt(attempt);
     const inputs = Array.isArray(relayInput)
       ? relayInput
@@ -765,8 +748,8 @@ export async function runAttempt(home, runId, roundNo, attemptNo) {
       return path.join(dir, 'codex-home', role);
     };
     const codexHomeForSlot = (implementer, role, stagingRoot) => {
-      if (!sessionReuseActive || implementer !== 'codex' || !codexIsolationEnabled()) return null;
-      return stage && stagingRoot ? path.join(stagingRoot, 'codex-home') : path.join(dir, 'codex-home', role);
+      const stored = storedCodexHomeForRole(implementer, role);
+      return stored && stage && stagingRoot ? path.join(stagingRoot, 'codex-home') : stored;
     };
     /** The brief for a candidate: only the changes when it can resume the session that reviewed the previous round, otherwise everything. */
     const briefFor = (candidate, role) => {
@@ -840,6 +823,18 @@ export async function runAttempt(home, runId, roundNo, attemptNo) {
 
     // Zero writes inside attemptDir / run.json and zero worker stdout/stderr while Promise.all is in flight.
     await Promise.all(slots.map(async slot => {
+      const prepareFallback = (entry, briefName, brief, relayName) => {
+        const dest = path.join(attemptDir, briefName);
+        const briefPath = stage ? path.join(slot.stagingRoot, briefName) : dest;
+        fs.writeFileSync(briefPath, brief, { mode: 0o600 });
+        if (stage) {
+          entry.stagedBrief = briefPath;
+          entry.destBrief = dest;
+          entry.staging = path.join(slot.stagingRoot, relayName);
+        }
+        fs.mkdirSync(entry.staging || entry.relayDir, { recursive: true, mode: 0o700 });
+        return briefPath;
+      };
       for (let k = 0; k < slot.candidates.length; k++) {
         const candidate = slot.candidates[k];
         let entry;
@@ -855,16 +850,7 @@ export async function runAttempt(home, runId, roundNo, attemptNo) {
             if (recheck.error || recheck.digest !== round.planDigest) throw new Error('stored plan snapshot changed before fallback review');
             const { brief, resumeSessionId, sizes } = briefFor(candidate, slot.role);
             if (resumeSessionId) entry.resumedSession = resumeSessionId;
-            const briefPath = stage ? path.join(slot.stagingRoot, briefName) : path.join(attemptDir, briefName);
-            fs.writeFileSync(briefPath, brief, { mode: 0o600 });
-            if (stage) {
-              entry.stagedBrief = briefPath;
-              entry.destBrief = path.join(attemptDir, briefName);
-              entry.staging = path.join(slot.stagingRoot, `relay-${k}`);
-              fs.mkdirSync(entry.staging, { recursive: true, mode: 0o700 });
-            } else {
-              fs.mkdirSync(relayDir, { recursive: true, mode: 0o700 });
-            }
+            const briefPath = prepareFallback(entry, briefName, brief, `relay-${k}`);
             slot.promptSizes.push({ role: slot.role, lane: candidate.lane ?? null, ...sizes });
             const extraArgs = [
               ...(candidate.implementer === 'codex' && !repo ? ['--skip-git-repo-check'] : []),
@@ -903,16 +889,7 @@ export async function runAttempt(home, runId, roundNo, attemptNo) {
             const recheck = splitPlan(fs.readFileSync(planSnapshotPath, 'utf8'));
             if (recheck.error || recheck.digest !== round.planDigest) throw new Error('stored plan snapshot changed before fresh-session fallback');
             const brief = buildBrief(run, roundNo, planBody, candidate, slot.role, history);
-            const briefPath = stage ? path.join(slot.stagingRoot, briefName) : path.join(attemptDir, briefName);
-            fs.writeFileSync(briefPath, brief, { mode: 0o600 });
-            if (stage) {
-              freshEntry.stagedBrief = briefPath;
-              freshEntry.destBrief = path.join(attemptDir, briefName);
-              freshEntry.staging = path.join(slot.stagingRoot, 'relay-fresh');
-              fs.mkdirSync(freshEntry.staging, { recursive: true, mode: 0o700 });
-            } else {
-              fs.mkdirSync(freshRelayDir, { recursive: true, mode: 0o700 });
-            }
+            const briefPath = prepareFallback(freshEntry, briefName, brief, 'relay-fresh');
             slot.promptSizes.push({ role: slot.role, lane: candidate.lane ?? null, planBytes, historyBytes, briefBytes: Buffer.byteLength(brief), resumedSession: false, diffBytes: 0, sessionFallback: true });
             const extraArgs = candidate.implementer === 'codex' && !repo ? ['--skip-git-repo-check'] : [];
             const codexHomeDir = codexHomeForSlot(candidate.implementer, slot.role, slot.stagingRoot);
@@ -988,12 +965,7 @@ export async function runAttempt(home, runId, roundNo, attemptNo) {
     }
     return ingestPlanReview(home, runId, roundNo, attemptNo, allEntries, { failovers: allFailovers, sessionFallbacks: allSessionFallbacks });
   } catch (e) {
-    return updateRun(home, runId, (cur) => {
-      const rd = cur.rounds[roundNo - 1];
-      const at = rd && rd.attempts[attemptNo - 1];
-      if (at && at.status === 'running') failAttempt(cur, rd, at, 'internal', e.message);
-      return cur;
-    });
+    return recordInternalFailure(home, runId, roundNo, attemptNo, e);
   } finally { native?.close(); }
 }
 function pollJudge(home, runId, run) {
@@ -1266,12 +1238,7 @@ async function judgeCommand(flags) {
 function verdictCommand(flags) {
   const home = debateHome();
   requireWritableHome(home);
-  const runId = validateRunId(flags.run);
-  const roundNo = Number(flags.round);
-  if (!Number.isInteger(roundNo) || roundNo < 1) throw usage('--round <n> is required');
-  if (!flags.verdicts) throw usage('--verdicts <file> is required');
-  let doc;
-  try { doc = JSON.parse(fs.readFileSync(path.resolve(flags.verdicts), 'utf8')); } catch (e) { throw usage(`cannot read verdict file: ${e.message}`); }
+  const { runId, roundNo, doc } = readVerdictArgs(flags);
   const plan = readPlanArg(flags.plan);
   const run = applyVerdict(home, runId, roundNo, plan.body, doc);
   const round = run.rounds[roundNo - 1];

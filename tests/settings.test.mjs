@@ -19,7 +19,6 @@ const pair = { version, lead: { cli: 'claude', effort: 'high' }, challenger: { c
 const open = (config = pair, extra = {}) => createState({ config, clis: ['claude', 'codex', 'opencode'], ...extra });
 const press = (state, ...keys) => keys.reduce(update, state);
 const value = (state, id) => settingsRows(state).find(row => row.id === id)?.value;
-/** Move to a row by its id, then press keys on it. */
 const on = (state, id, ...keys) => press({ ...state, row: settingsRows(state).findIndex(row => row.id === id) }, ...keys);
 const text = state => render(state, { color: false }).lines.join('\n');
 let home, config;

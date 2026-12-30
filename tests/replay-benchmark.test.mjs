@@ -572,7 +572,6 @@ test('plan fixtures freeze the commit their run reviewed, never the repository H
   const laterSha = commitOn('2026-12-05T10:00:00Z', 'later', 'export const v = 2; // the planned work, landed later\n');
 
   let runs = 0;
-  /** Freeze a new plan run as the only fixture. */
   const freezePlan = (run, manifest = { repoPath: repo }) => {
     runs += 1;
     const runId = `77777777-7777-4777-8777-${String(runs).padStart(12, '0')}`;

@@ -4,22 +4,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { buildContextIndex, extractSymbols, findTouchedSymbols, parseDiffHunks } from '../skills/cross-agent-review/scripts/lib/context-index.mjs';
 import { quarantineInstructions } from '../skills/cross-agent-review/scripts/review.mjs';
-import { commitAll, makeRepo, makeTmp } from './helpers/repo.mjs';
+import { commitFiles, makeRepo, makeTmp } from './helpers/repo.mjs';
 
-for (const name of Object.keys(process.env)) if (name.startsWith('GIT_')) delete process.env[name];
 Object.assign(process.env, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' });
 
 const lines = (...text) => text.map(line => `${line}\n`).join('');
 
-/** A repository with a function to commit files, folders included. */
 function setup(t) {
   const dir = makeTmp('debate-context-index-');
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const repo = makeRepo(path.join(dir, 'repo'));
-  const commit = (files) => {
-    for (const [name, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(repo, name)), { recursive: true }); fs.writeFileSync(path.join(repo, name), text); }
-    return commitAll(repo, 'feat: files');
-  };
+  const commit = files => commitFiles(repo, 'feat: files', files);
   return { dir, repo, commit };
 }
 

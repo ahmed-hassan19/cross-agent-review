@@ -38,7 +38,6 @@ export function saveSettings(state, opened, cwd) {
   }
 }
 
-/** What the rows for models and apps offer. */
 export async function screenChoices(clis) {
   const catalogs = Object.fromEntries(await Promise.all(clis.map(async cli => [cli, await discoverModelCatalog(cli)])));
   return { catalogs, apps: installedApps().map(app => app.label) };

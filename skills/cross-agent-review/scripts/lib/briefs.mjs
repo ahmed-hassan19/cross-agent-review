@@ -2,21 +2,19 @@ import fs from 'node:fs';
 
 const root = new URL('../../', import.meta.url);
 let schemaSections;
+const optionalFields = ['AUTHOR_INTENT', 'CONTEXT_INDEX', 'ROUND_CONTEXT', 'INLINED_INPUTS'];
 const roles = {
   main: {
     template: 'review-main.md', section: 1, schema: 'SCHEMA_FINDINGS',
     fields: ['BASE', 'HEAD', 'PR_TITLE', 'PR_BODY', 'SPEC', 'STANDARDS'],
-    optionalFields: ['AUTHOR_INTENT', 'CONTEXT_INDEX', 'ROUND_CONTEXT', 'INLINED_INPUTS'],
   },
   debate: {
     template: 'review-debate.md', section: 2, schema: 'SCHEMA_DEBATE',
     fields: ['BASE', 'HEAD', 'STANDARDS', 'FINDINGS_JSON'],
-    optionalFields: ['AUTHOR_INTENT', 'CONTEXT_INDEX', 'ROUND_CONTEXT', 'INLINED_INPUTS'],
   },
   final: {
     template: 'review-rebuttal.md', section: 3, schema: 'SCHEMA_FINAL',
     fields: ['BASE', 'HEAD', 'STANDARDS', 'FINDINGS_JSON', 'DEBATE_JSON'],
-    optionalFields: ['AUTHOR_INTENT', 'CONTEXT_INDEX', 'ROUND_CONTEXT', 'INLINED_INPUTS'],
   },
 };
 
@@ -30,7 +28,7 @@ export function buildBrief(role, input) {
     if (input[field] === undefined) throw new Error(`${role} brief missing ${field}`);
     values[field] = input[field];
   }
-  for (const field of contract.optionalFields || []) {
+  for (const field of optionalFields) {
     const val = input[field];
     values[field] = typeof val === 'string' && val.trim().length > 0 ? `\n\n${val.trim()}` : '';
   }

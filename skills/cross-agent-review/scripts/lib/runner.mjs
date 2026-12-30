@@ -1,5 +1,5 @@
 // runner.mjs — shared async process engine, read-only tripwire, event scanner, and signal registry
-// for cross-agent-review's native read-only reviewers (Claude, Codex, OpenCode).
+// for cross-agent-review's native read-only reviewers (Claude, Codex, OpenCode, Antigravity).
 // Node built-ins only (Node 18+, macOS/Linux).
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -15,10 +15,7 @@ const MAX_STDERR_TAIL_BYTES = 64 * 1024;
 const MAX_BUFFERED_CHARS = 1_048_576;
 
 export const SAFE_SESSION = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
-export const SAFE_SHELL_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
-export const SAFE_CLAUDE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:@/[\]-]*$/;
-export const SAFE_OPENCODE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:@~/#-]*$/;
-export const BARE_TOKEN = /^[a-z][a-z0-9-]*$/i;
+export { SAFE_SHELL_MODEL, SAFE_CLAUDE_MODEL, SAFE_OPENCODE_MODEL, BARE_TOKEN } from './config.mjs';
 
 export function parseDurationMs(duration) {
   if (duration === null || duration === undefined) return null;
@@ -32,6 +29,104 @@ export function parseDurationMs(duration) {
   } catch {
     return null;
   }
+}
+
+export function reviewerTimeout(timeout) {
+  if (timeout == null) return null;
+  const timeoutMs = parseDurationMs(timeout);
+  if (timeoutMs === null) {
+    throw new Error(`--timeout "${timeout}" is invalid or too long; use a positive h/m/s duration no longer than about 24 days`);
+  }
+  return timeoutMs;
+}
+
+export function reviewerBrief(brief, briefPath) {
+  const briefText = brief !== undefined ? brief : fs.readFileSync(briefPath, 'utf8');
+  if (!briefText.trim()) throw new Error('empty brief');
+  return briefText;
+}
+
+export function initRun(outDir, startedAt, briefText) {
+  fs.mkdirSync(outDir, { recursive: true });
+  const run = {
+    startedAt,
+    briefPath: path.join(outDir, 'brief.txt'),
+    eventsPath: path.join(outDir, 'events.jsonl'),
+    finalPath: path.join(outDir, 'final.txt'),
+    stderrPath: path.join(outDir, 'stderr.txt'),
+    resultPath: path.join(outDir, 'result.json'),
+  };
+  fs.writeFileSync(run.briefPath, briefText, 'utf8');
+  fs.writeFileSync(run.eventsPath, '', 'utf8');
+  fs.writeFileSync(run.stderrPath, '', 'utf8');
+  return run;
+}
+
+export function reviewerExitCode(code, signal, succeeded) {
+  if (succeeded) return 0;
+  const mapped = code ?? (signal && os.constants.signals[signal] ? 128 + os.constants.signals[signal] : 1);
+  return mapped === 0 ? 1 : mapped;
+}
+
+export function streamFailureHandlers(cli, { writeResult, cwd, run, state }) {
+  return {
+    onAbortBuild(sig, exitCode) {
+      writeResult({
+        status: 'aborted',
+        exitCode,
+        signal: sig,
+        finalMessage: state.finalMessage,
+        touchedFiles: gitTouchedFiles(cwd),
+        stderrTail: readStderrTail(run.stderrPath),
+        error: `the relay was killed by ${sig}; ${cli} was terminated with it — inspect the working tree before re-dispatching`,
+      });
+    },
+    onErrorBuild(err) {
+      const unavailable = err && err.code === 'ENOENT';
+      const tail = unavailable ? [] : readStderrTail(run.stderrPath);
+      const exitCode = unavailable ? 127 : 1;
+      const result = writeResult({
+        status: unavailable ? `${cli}_unavailable` : 'failed',
+        exitCode,
+        signal: null,
+        finalMessage: state.finalMessage,
+        touchedFiles: gitTouchedFiles(cwd),
+        ...(unavailable ? {} : { stderrTail: tail }),
+        error: String(err?.message ?? err),
+      });
+      return { exitCode, signal: null, stderrTail: tail.join('\n'), result };
+    },
+  };
+}
+
+export function probeFailure({
+  label, hint, fields, probe, probeTimeoutMs, cwd, run, started, writeResult, inheritStderr,
+}) {
+  const cli = label.toLowerCase();
+  const elapsed = () => Math.round((Date.now() - started) / 1000);
+  if (!probe.error) {
+    const result = writeResult({
+      status: `${cli}_unavailable`, exitCode: 127, signal: null, ...fields, finalMessage: '', touchedFiles: null,
+    });
+    const msg = `relay: \`${cli}\` not found on PATH. ${hint}`;
+    if (inheritStderr) process.stderr.write(`${msg}\n`);
+    return { exitCode: 127, signal: null, stderrTail: msg, result, seconds: elapsed() };
+  }
+  const { code, status } = probe.error;
+  const timedOut = code === 'ETIMEDOUT';
+  const stderr = String(probe.error.stderr || '').trim();
+  if (stderr) fs.writeFileSync(run.stderrPath, `${stderr}\n`, 'utf8');
+  const reason = timedOut
+    ? `timed out after ${probeTimeoutMs}ms`
+    : `failed${Number.isInteger(status) ? ` with exit ${status}` : ''}`;
+  const message = `${cli} --version preflight ${reason}; ${label} was not dispatched`;
+  const exitCode = timedOut ? 124 : (Number.isInteger(status) ? status : 1);
+  const result = writeResult({
+    status: timedOut ? 'timeout' : 'failed', exitCode, signal: null, ...fields, finalMessage: '',
+    touchedFiles: gitTouchedFiles(cwd), stderrTail: readStderrTail(run.stderrPath), error: message,
+  });
+  if (inheritStderr) process.stderr.write(`relay: ${message}\n`);
+  return { exitCode, signal: null, stderrTail: result.stderrTail.join('\n'), result, seconds: elapsed() };
 }
 
 export function writeJsonAtomic(file, value) {
@@ -390,14 +485,13 @@ function gitIndexFingerprints(root, paths) {
       stdio: ['ignore', 'pipe', 'ignore'],
       maxBuffer: 64 * 1024 * 1024,
     });
-    const wanted = new Set(paths);
     const prints = new Map(paths.map(p => [p, []]));
     for (const field of new TextDecoder('utf-8', { fatal: true }).decode(output).split('\0')) {
       if (!field) continue;
       const separator = field.indexOf('\t');
       if (separator === -1) return null;
       const rel = field.slice(separator + 1);
-      if (wanted.has(rel)) prints.get(rel).push(field.slice(0, separator));
+      if (prints.has(rel)) prints.get(rel).push(field.slice(0, separator));
     }
     return prints;
   } catch {
@@ -450,7 +544,6 @@ export function evaluateReadOnlyTripwire(snapshot, cwd) {
       const current = now.prints.get(rel);
       const fileKnown = print.file !== FINGERPRINT_UNREADABLE && current.file !== FINGERPRINT_UNREADABLE;
       const fileChanged = fileKnown
-        && !(print.file === FINGERPRINT_DIRECTORY && current.file === FINGERPRINT_DIRECTORY)
         && current.file !== print.file;
       const indexChanged = print.index !== null && current.index !== null
         && JSON.stringify(current.index) !== JSON.stringify(print.index);

@@ -1,7 +1,34 @@
 // Shared fake-CLI test seam with scrubbed PATH (no ambient codex/claude/opencode).
 import fs from 'node:fs';
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { spawnSync } from 'node:child_process';
+
+export function setInstallerEnv(home) {
+  for (const key of Object.keys(process.env)) if (/^(GIT_|DEBATE|DELEGATE_|CODEX_|CLAUDE_|T3CODE_|ORCA_)/.test(key)) delete process.env[key];
+  Object.assign(process.env, {
+    HOME: home, CODEX_HOME: path.join(home, '.codex'), CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
+    XDG_CONFIG_HOME: path.join(home, '.config'), DEBATE_HOME: path.join(home, 'state'),
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', PATH: path.join(home, 'bin'),
+  });
+}
+
+export const fakeChild = respond => {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.calls = [];
+  child.stdin = { write: line => {
+    const message = JSON.parse(line);
+    child.calls.push(message);
+    const reply = respond(message);
+    if (!reply) return;
+    const bytes = Buffer.from(`${JSON.stringify(reply)}\n`), split = bytes.indexOf('é') + 1;
+    queueMicrotask(() => { child.stdout.write(bytes.subarray(0, split)); child.stdout.write(bytes.subarray(split)); });
+  } };
+  child.kill = () => { child.killed = true; };
+  return child;
+};
 
 /** A stand-in CLI that says nothing about its saved model, unless its script answers that itself. */
 export function withoutDefaults(source) {

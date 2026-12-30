@@ -12,11 +12,11 @@ export const CLAUDE_EFFORT = ['low', 'medium', 'high', 'xhigh', 'max', 'ultracod
 export const LANE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 export const MAX_FALLBACK_LANES = 5;
 
-const SAFE_CLAUDE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:@/[\]-]*$/;
-const SAFE_SHELL_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
-const SAFE_OPENCODE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:@~/#-]*$/;
+export const SAFE_CLAUDE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:@/[\]-]*$/;
+export const SAFE_SHELL_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
+export const SAFE_OPENCODE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:@~/#-]*$/;
 const SAFE_NATIVE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:@~/#[\]-]*$/;
-const BARE_TOKEN = /^[a-z][a-z0-9-]*$/i;
+export const BARE_TOKEN = /^[a-z][a-z0-9-]*$/i;
 /** Antigravity lists each model once per effort (gemini-4-carbon-high); the name without the suffix takes `effort`. */
 export const AGY_MODEL_EFFORT = /-(low|medium|high|xhigh)$/;
 
@@ -259,37 +259,26 @@ export function materializeConfig(doc) {
   const lanes = Object.create(null);
   const fallbackLanes = Object.create(null);
 
-  const assignDerived = (laneName, spec) => {
-    if (!spec) return;
+  const assignLane = (laneName, spec) => {
     lanes[laneName] = toLaneEntry(spec);
     if (spec.fallbacks !== undefined) fallbackLanes[laneName] = spec.fallbacks;
   };
   // Also the lanes of roles that the mode does not use: a backup may name them.
-  for (const [role, names] of Object.entries(ROLE_LANES)) for (const lane of names) assignDerived(lane, doc?.[role]);
-
-  if (doc?.lanes) {
-    for (const [name, spec] of Object.entries(doc.lanes)) {
-      lanes[name] = toLaneEntry(spec);
-      if (spec.fallbacks !== undefined) fallbackLanes[name] = spec.fallbacks;
-    }
+  for (const [role, names] of Object.entries(ROLE_LANES)) {
+    if (doc?.[role]) for (const lane of names) assignLane(lane, doc[role]);
   }
+  for (const [name, spec] of Object.entries(doc?.lanes ?? {})) assignLane(name, spec);
   if (mode === 'judge') lanes['plan-judge'] ??= doc.judge ? toLaneEntry(doc.judge) : { ...lanes['review-final'] };
-  if (doc?.fallbackLanes) {
-    for (const [name, list] of Object.entries(doc.fallbackLanes)) {
-      fallbackLanes[name] = list;
-    }
-  }
+  Object.assign(fallbackLanes, doc?.fallbackLanes);
 
   const settings = {
     ...(doc?.opencodeKeepPlugins !== undefined ? { opencodeKeepPlugins: [...doc.opencodeKeepPlugins] } : {}),
     ...(Object.keys(fallbackLanes).length ? { fallbackLanes: { ...fallbackLanes } } : {}),
     ...(doc?.fallbackByCli && Object.keys(doc.fallbackByCli).length ? { fallbackByCli: { ...doc.fallbackByCli } } : {}),
-    ...(doc?.options?.reviewContextIndex !== undefined ? { reviewContextIndex: doc.options.reviewContextIndex } : {}),
-    ...(doc?.options?.planSessionReuse !== undefined ? { planSessionReuse: doc.options.planSessionReuse } : {}),
-    ...(doc?.options?.incrementalCodeReview !== undefined ? { incrementalCodeReview: doc.options.incrementalCodeReview } : {}),
-    ...(doc?.options?.webLookup !== undefined ? { webLookup: doc.options.webLookup } : {}),
-    ...(doc?.options?.nativeReviewers !== undefined ? { nativeReviewers: doc.options.nativeReviewers } : {}),
   };
+  for (const key of OPTION_KEYS) {
+    if (doc?.options?.[key] !== undefined) settings[key] = doc.options[key];
+  }
 
   return { mode, lanes: { ...lanes }, settings };
 }

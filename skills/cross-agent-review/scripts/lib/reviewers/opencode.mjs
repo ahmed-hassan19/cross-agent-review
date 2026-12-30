@@ -7,7 +7,8 @@ import { StringDecoder } from 'node:string_decoder';
 import {
   RESULT_SCHEMA, VERSION_PROBE_TIMEOUT_MS,
   SAFE_SHELL_MODEL, SAFE_OPENCODE_MODEL,
-  parseDurationMs, writeJsonAtomic, readStderrTail, gitTouchedFiles,
+  reviewerTimeout, reviewerBrief, initRun, reviewerExitCode, probeFailure,
+  writeJsonAtomic, readStderrTail, gitTouchedFiles,
   captureReadOnlyTripwire, evaluateReadOnlyTripwire,
   probeVersionAsync, makeEventScanner, parseExtraArgs, runChildProcess,
 } from '../runner.mjs';
@@ -144,27 +145,12 @@ export async function runOpenCode({
   if (!model && !session) {
     throw new Error('no model given: pass --model provider/model — opencode has no safe default');
   }
-  const timeoutMs = timeout === null || timeout === undefined ? null : parseDurationMs(timeout);
-  if (timeout !== null && timeout !== undefined && timeoutMs === null) {
-    throw new Error(`--timeout "${timeout}" is invalid or too long; use a positive h/m/s duration no longer than about 24 days`);
-  }
+  const timeoutMs = reviewerTimeout(timeout);
   validateKeptPlugins(keepPlugins, isolated);
 
-  const briefText = brief !== undefined ? brief : fs.readFileSync(briefPath, 'utf8');
-  if (!briefText.trim()) throw new Error('empty brief');
+  const briefText = reviewerBrief(brief, briefPath);
 
-  fs.mkdirSync(outDir, { recursive: true });
-  const run = {
-    startedAt,
-    eventsPath: path.join(outDir, 'events.jsonl'),
-    finalPath: path.join(outDir, 'final.txt'),
-    briefPath: path.join(outDir, 'brief.txt'),
-    stderrPath: path.join(outDir, 'stderr.txt'),
-    resultPath: path.join(outDir, 'result.json'),
-  };
-  fs.writeFileSync(run.briefPath, briefText, 'utf8');
-  fs.writeFileSync(run.eventsPath, '', 'utf8');
-  fs.writeFileSync(run.stderrPath, '', 'utf8');
+  const run = initRun(outDir, startedAt, briefText);
 
   const excludedPaths = [run.briefPath, run.eventsPath, run.finalPath, run.stderrPath, run.resultPath];
   const tripwire = captureReadOnlyTripwire(cwd, excludedPaths);
@@ -202,42 +188,11 @@ export async function runOpenCode({
     return doc;
   };
 
-  if (!probe.version && !probe.error) {
-    const result = writeResult({
-      status: 'opencode_unavailable',
-      exitCode: 127,
-      signal: null,
-      sessionId: null,
-      finalMessage: '',
-      touchedFiles: null,
-      cost: null,
+  if (!probe.version) {
+    return probeFailure({
+      label: 'OpenCode', hint: 'Install it (npm i -g opencode-ai) and run `opencode auth login`.',
+      fields: { sessionId: null, cost: null }, probe, probeTimeoutMs, cwd, run, started, writeResult, inheritStderr,
     });
-    const msg = 'relay: `opencode` not found on PATH. Install it (npm i -g opencode-ai) and run `opencode auth login`.\n';
-    if (inheritStderr) process.stderr.write(msg);
-    return { exitCode: 127, signal: null, stderrTail: msg.trim(), result, seconds: Math.round((Date.now() - started) / 1000) };
-  }
-
-  if (probe.error) {
-    const timedOut = probe.error.code === 'ETIMEDOUT';
-    const stderr = String(probe.error.stderr || '').trim();
-    if (stderr) fs.writeFileSync(run.stderrPath, `${stderr}\n`, 'utf8');
-    const message = timedOut
-      ? `opencode --version preflight timed out after ${probeTimeoutMs}ms; OpenCode was not dispatched`
-      : `opencode --version preflight failed${Number.isInteger(probe.error.status) ? ` with exit ${probe.error.status}` : ''}; OpenCode was not dispatched`;
-    const exitCode = timedOut ? 124 : (Number.isInteger(probe.error.status) ? probe.error.status : 1);
-    const result = writeResult({
-      status: timedOut ? 'timeout' : 'failed',
-      exitCode,
-      signal: null,
-      sessionId: null,
-      finalMessage: '',
-      touchedFiles: gitTouchedFiles(cwd),
-      cost: null,
-      stderrTail: readStderrTail(run.stderrPath),
-      error: message,
-    });
-    if (inheritStderr) process.stderr.write(`relay: ${message}\n`);
-    return { exitCode, signal: null, stderrTail: result.stderrTail.join('\n'), result, seconds: Math.round((Date.now() - started) / 1000) };
   }
 
   if (variant && !model && opencodeJoinsVariant(probe.version)) {
@@ -257,14 +212,12 @@ export async function runOpenCode({
   let stepsFinished = 0;
   const reportedCost = () => (sawCost && stepsFinished >= stepsStarted ? Number(totalCost.toFixed(6)) : null);
   const textParts = new Map();
-  const textOrder = [];
 
   const scan = makeEventScanner((event) => {
     const sid = event.sessionID || event.session_id;
     if (sid) sessionId = sid;
     if (event.type === 'text' && event.part && event.part.type === 'text') {
-      const id = event.part.id || `anon-${textOrder.length}`;
-      if (!textParts.has(id)) textOrder.push(id);
+      const id = event.part.id || `anon-${textParts.size}`;
       textParts.set(id, event.part.text ?? '');
     }
     if (event.type === 'step_start') stepsStarted += 1;
@@ -276,7 +229,7 @@ export async function runOpenCode({
   });
 
   const assembleFinal = () => {
-    const message = textOrder.map(id => textParts.get(id)).join('').trim();
+    const message = [...textParts.values()].join('').trim();
     if (message) fs.writeFileSync(run.finalPath, message, 'utf8');
     return message;
   };
@@ -329,8 +282,7 @@ export async function runOpenCode({
         scan(stdoutDecoder.end());
         const finalMessage = assembleFinal();
         const succeeded = code === 0 && !watchdogFired;
-        const mapped = code ?? (signal && os.constants.signals[signal] ? 128 + os.constants.signals[signal] : 1);
-        const exitCode = succeeded ? 0 : (mapped === 0 ? 1 : mapped);
+        const exitCode = reviewerExitCode(code, signal, succeeded);
         const tail = succeeded ? [] : readStderrTail(run.stderrPath);
         const result = writeResult({
           status: succeeded ? 'completed' : (watchdogFired ? 'timeout' : 'failed'),

@@ -143,9 +143,6 @@ export function hookedHosts(cli = CLI) {
     return text.replaceAll('\\"', '"').includes(marker(host));
   });
 }
-const claudeHome = () => hostHomes().claude;
-const codexHome = () => hostHomes().codex;
-const opencodeHome = () => hostHomes().opencode;
 
 /** The entrypoint path as the user invoked it (a catalog symlink stays a symlink), else the module's own path. */
 export function invokedCli(argv1 = process.argv[1]) {
@@ -530,7 +527,8 @@ function opencodeIsolationRows(checks, optionalChecks = []) {
   const rows = [['ok', 'opencode isolation', `reviewers run on a private server keeping ${keep.length ? keep.join(', ') : 'no plugins'}`]];
   if (missing.length) {
     let plugins = [];
-    try { plugins = fs.readdirSync(path.join(opencodeHome(), 'plugins')).filter(name => /\.(js|ts)$/.test(name)).map(name => path.join(opencodeHome(), 'plugins', name)); } catch { plugins = []; }
+    const pluginDir = path.join(hostHomes().opencode, 'plugins');
+    try { plugins = fs.readdirSync(pluginDir).filter(name => /\.(js|ts)$/.test(name)).map(name => path.join(pluginDir, name)); } catch { plugins = []; }
     const hint = plugins.length ? ` If a plugin defines its provider, add it to opencodeKeepPlugins in ${activeConfigPath()}; your plugins: ${plugins.join(', ')}.` : ` Add the provider plugin path to opencodeKeepPlugins in ${activeConfigPath()}.`;
     for (const model of missing) rows.push([required.has(model) ? 'fail' : 'warn', `isolated ${model}`, `not available to an isolated reviewer.${hint}`]);
   }
@@ -565,7 +563,7 @@ export function hookEntries(agent, cli) {
   const appPush = pushMatcher ? [{ matcher: pushMatcher, command: cmd('PreToolUse') }] : [];
   if (agent === 'claude') {
     return {
-      file: path.join(claudeHome(), 'settings.json'),
+      file: path.join(hostHomes().claude, 'settings.json'),
       events: {
         PreToolUse: [{ matcher: 'Bash', command: cmd('PreToolUse') }, { matcher: 'ExitPlanMode', command: cmd('PreToolUse') }, ...appPush],
         SessionStart: [{ command: cmd('SessionStart') }], UserPromptSubmit: [{ command: cmd('UserPromptSubmit') }], Stop: [{ command: cmd('Stop') }],
@@ -575,7 +573,7 @@ export function hookEntries(agent, cli) {
   }
   if (agent === 'codex') {
     return {
-      file: path.join(codexHome(), 'hooks.json'),
+      file: path.join(hostHomes().codex, 'hooks.json'),
       events: {
         PreToolUse: [{ matcher: '^Bash$', command: cmd('PreToolUse') }, ...appPush],
         SessionStart: [{ command: cmd('SessionStart') }], UserPromptSubmit: [{ command: cmd('UserPromptSubmit') }], Stop: [{ command: cmd('Stop') }],
@@ -583,7 +581,7 @@ export function hookEntries(agent, cli) {
     };
   }
   if (agent === 'cursor') return { file: path.join(os.homedir(), '.cursor', 'hooks.json'), events: { beforeShellExecution: [{ command: cmd('beforeShellExecution') }] } };
-  if (agent === 'opencode') return { file: path.join(opencodeHome(), 'plugins', 'debate.js'), events: Object.fromEntries(['session.start', 'session.prompt', 'tool.execute.before', 'session.idle'].map(event => [event, [{ command: cmd(event) }]])) };
+  if (agent === 'opencode') return { file: path.join(hostHomes().opencode, 'plugins', 'debate.js'), events: Object.fromEntries(['session.start', 'session.prompt', 'tool.execute.before', 'session.idle'].map(event => [event, [{ command: cmd(event) }]])) };
   if (agent === 'agy') {
     return {
       file: path.join(hostHomes().agy, 'hooks.json'),
@@ -807,7 +805,7 @@ export function hooksCommand(flags, ask = null) {
   if (!flags.write) out.write(`\nentries:\n${agent === 'opencode' ? after : JSON.stringify(mergeHooks(agent, {}, entries), null, 2)}\n`);
   if (entries.allow && !flags.write) out.write(`\npermission allowlist (settings.json permissions.allow):\n${entries.allow.map(a => `  ${a}`).join('\n')}\n`);
   if (agent === 'codex') {
-    out.write(`\nAdd to ${path.join(codexHome(), 'config.toml')} yourself (setup hooks never edits TOML; use npx --yes cross-agent-review to merge automatically):\n[features]\nhooks = true\n\n[sandbox_workspace_write]\nwritable_roots = [${JSON.stringify(debateHome())}]\n`);
+    out.write(`\nAdd to ${path.join(hostHomes().codex, 'config.toml')} yourself (setup hooks never edits TOML; use npx --yes cross-agent-review to merge automatically):\n[features]\nhooks = true\n\n[sandbox_workspace_write]\nwritable_roots = [${JSON.stringify(debateHome())}]\n`);
     out.write('Codex skips new or changed hook definitions until you trust them: start Codex, run /hooks and trust them.\n');
   }
   if (flags.write) confirmAndWrite(entries.file, before, after, () => {
@@ -990,16 +988,15 @@ export async function doctorCommand(flags) {
   if (!flags.agent && !found.length) add('warn', 'hooks', `none installed: found no ${anyOf(AGENTS.map(host => HOST_LABELS[host].replace(' (experimental)', '')))}`);
   for (const agent of seats.filter(seat => AGENTS.includes(seat))) {
     const { file } = hookEntries(agent, invokedCli());
-    let present = false, isLegacy = false;
+    let text, present = false, isLegacy = false;
     try {
-      const text = fs.readFileSync(file, 'utf8');
+      text = fs.readFileSync(file, 'utf8');
       present = text.includes(marker(agent)) || text.includes(JSON.stringify(marker(agent)).slice(1, -1));
       isLegacy = hasLegacyHooks(agent, text);
     } catch { present = false; }
     const problem = isLegacy ? `the hooks in ${file} still run ${LEGACY_NAME}, the old name` : present ? null : `not installed (${file})`;
     add(problem ? 'warn' : 'ok', `hooks ${agent}`, problem ? `${problem}; in your terminal: node ${JSON.stringify(invokedCli())} setup hooks --agent ${agent} --write` : `definition marker found in ${file}; execution unverified`);
     if (agent === 'opencode' && present) {
-      const text = fs.readFileSync(file, 'utf8');
       const installed = opencodeMajor(), shape = opencodePluginMajor(text);
       const reinstall = `in your terminal: node ${JSON.stringify(invokedCli())} setup hooks --agent opencode --write`;
       if (installed !== null && (installed >= 2 ? 2 : 1) !== shape) add('warn', 'opencode plugin shape', `${file} uses the OpenCode ${shape}.x plugin API but opencode ${installed}.x is installed, so the Git gate does not load; ${reinstall}`);
@@ -1008,10 +1005,10 @@ export async function doctorCommand(flags) {
       else if (shape === 2 && !text.includes('promptText')) add('warn', 'opencode plugin', `${file} cannot recognise reviewers your agent starts, so they are told to cross-review themselves; ${reinstall}`);
     }
     const pushMatcher = pushToolMatcher(agent);
-    if (present && pushMatcher && !fs.readFileSync(file, 'utf8').includes(pushMatcher)) add('warn', `hooks ${agent}`, `${file} predates the gate for ${pushMatcher}; in your terminal: node ${JSON.stringify(invokedCli())} setup hooks --agent ${agent} --write`);
+    if (present && pushMatcher && !text.includes(pushMatcher)) add('warn', `hooks ${agent}`, `${file} predates the gate for ${pushMatcher}; in your terminal: node ${JSON.stringify(invokedCli())} setup hooks --agent ${agent} --write`);
     if (agent !== 'codex') continue;
     if (present) add(...await codexTrustRow(file));
-    add('warn', 'Codex manual check', `doctor does not parse config.toml. In ${path.join(codexHome(), 'config.toml')}, ensure features.hooks = true and sandbox_workspace_write.writable_roots includes ${JSON.stringify(debateHome())}, preserving existing roots. Restart Codex.`);
+    add('warn', 'Codex manual check', `doctor does not parse config.toml. In ${path.join(hostHomes().codex, 'config.toml')}, ensure features.hooks = true and sandbox_workspace_write.writable_roots includes ${JSON.stringify(debateHome())}, preserving existing roots. Restart Codex.`);
   }
   const left = found.filter(host => !seats.includes(host)).map(host => HOST_LABELS[host].replace(' (experimental)', ''));
   if (!flags.agent && left.length) add('ok', 'not set up', `${left.join(', ')}; to add one, run npx --yes cross-agent-review`);

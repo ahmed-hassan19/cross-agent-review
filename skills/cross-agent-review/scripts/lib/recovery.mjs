@@ -12,7 +12,6 @@ const RATE_LIMIT_RE = /rate.?limit|hit your .*limit|usage.?limit|quota|too many 
 const RESET_HINT_RE = /\bresets?\b|retry.after|try again/i;
 const TRANSIENT_RETRY_RE = /\bretrying\b|will retry|attempt \d+/i;
 const NON_FAILOVER_FAILURES = new Set(['read_only_violation', 'timeout', 'bad_output', 'worker_died', 'stale_snapshot', 'internal']);
-const NON_FAILOVER_STATUSES = new Set(['completed', 'timeout', 'stalled', 'aborted']);
 
 export function normalizeStderrTail(value) {
   if (Array.isArray(value)) return value.map(line => String(line ?? '')).join('\n');
@@ -38,7 +37,6 @@ function readEventsTail(eventsPath, maxBytes = EVENTS_TAIL_MAX_BYTES) {
     let offset = start - readStart;
     const partialLine = start > 0 && buffer[0] !== 0x0a;
     if (partialLine) {
-      while (offset < bytesRead && (buffer[offset] & 0xc0) === 0x80) offset += 1;
       const nl = buffer.indexOf(0x0a, offset);
       if (nl < 0 || nl + 1 >= bytesRead) return '';
       offset = nl + 1;
@@ -93,8 +91,7 @@ export function extractTerminalEventErrors(eventsPath) {
 export function diagnostic(text) {
   return String(text ?? '').split('\n').map(line => {
     if (/:\/\/\S*[?#]/.test(line) || SECRET_PATTERNS.some(({ pattern }) => pattern.test(line)) || /(?:password|token|secret|api[_-]?key|authorization)\s*["']?\s*[:=]/i.test(line) || /\bBearer\s+\S+/i.test(line)) return '[redacted sensitive diagnostic]';
-    return line.replace(/((?:password|token|secret|api[_-]?key|authorization)\s*[:=]\s*)\S+/gi, '$1[redacted]')
-      .replace(/(:\/{2,})[^\s/]+@/g, '$1[redacted]@');
+    return line.replace(/(:\/{2,})[^\s/]+@/g, '$1[redacted]@');
   }).join('\n').slice(0, 2048);
 }
 
@@ -159,7 +156,7 @@ export function isRateLimitedFailoverEligible({ result, failure = 'relay', failu
   if (!result || result.status !== 'failed') return false;
   if (result.signal != null || result.readOnlyViolation === true) return false;
   if (coverage === 'violation' || archiveError) return false;
-  if (NON_FAILOVER_FAILURES.has(failure) || NON_FAILOVER_STATUSES.has(result.status)) return false;
+  if (NON_FAILOVER_FAILURES.has(failure)) return false;
   return details?.failureClass === 'rate_limited';
 }
 
@@ -199,6 +196,42 @@ export function failReviewAttempt(run, round, attempt, failure, error, result = 
 }
 export function currentRound(run) { return run.rounds.at(-1) ?? null; }
 export function currentAttempt(round) { return round?.attempts.at(-1) ?? null; }
+export function nextReviewAttempt(run, retry) {
+  const { runId } = run;
+  const round = currentRound(run);
+  if (!round) throw usage('no open round');
+  const last = currentAttempt(round);
+  if (retry) {
+    if (run.status !== 'review_failed' || !last || last.status !== 'failed') throw usage(`run ${runId} has no failed attempt to retry`);
+    if (run.retryUsed) throw usage(`run ${runId} already used its single retry`);
+    run.retryUsed = true;
+  } else if (last && last.status === 'running') {
+    throw usage(`attempt ${last.attempt} of round ${round.round} is still running (pid ${last.pid})`);
+  } else if (run.status !== 'round_open') {
+    const hint = run.kind === 'plan' ? '; use --retry for a failed attempt or --plan for a new round' : '';
+    throw usage(`run ${runId} is ${run.status}${hint}`);
+  }
+  return { round, attemptNo: round.attempts.length + 1 };
+}
+
+export function runningAttempt(run, roundNo, attemptNo) {
+  const round = run.rounds[roundNo - 1];
+  const attempt = round && round.attempts[attemptNo - 1];
+  if (!round || !attempt) throw usage(`unknown round ${roundNo} attempt ${attemptNo}`);
+  if (roundNo !== run.rounds.length || attemptNo !== round.attempts.length) throw usage(`stale update: round ${roundNo} attempt ${attemptNo} is not current`);
+  if (attempt.status !== 'running') throw usage(`attempt ${attemptNo} of round ${roundNo} is already ${attempt.status}`);
+  return { round, attempt };
+}
+
+export function recordInternalFailure(home, runId, roundNo, attemptNo, error) {
+  return updateRun(home, runId, (cur) => {
+    const rd = cur.rounds[roundNo - 1];
+    const at = rd && rd.attempts[attemptNo - 1];
+    if (at && at.status === 'running') failReviewAttempt(cur, rd, at, 'internal', error.message);
+    return cur;
+  });
+}
+
 /** `pid` can also be a function that starts the worker; it runs under the lock that `waitForStart` waits for. Returns the pid. */
 export function setAttemptPid(home, runId, roundNo, attemptNo, pid) {
   const attemptOf = run => run.rounds[roundNo - 1]?.attempts[attemptNo - 1];
@@ -307,7 +340,6 @@ export const REVIEW_TOOLING = {
   native: 'your file reading and search tools, web lookup if you have it, and shell commands that only read (cat, rg, git log/diff/show). Never edit files or change Git state',
   agy: 'Antigravity file viewing, file search and web search tools only: commands, edits, URLs and MCP are denied',
 };
-// Other delegate-skills implementers are accepted when their relay offers --read-only; that probe is the real guard.
 export function reviewTooling(implementer) {
   return REVIEW_TOOLING[implementer] ?? 'the read-only tools your relay provides: read and search files only; do not request edit or execution permissions';
 }

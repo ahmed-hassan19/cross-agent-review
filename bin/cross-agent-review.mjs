@@ -337,7 +337,6 @@ function screenHosts(hooked) {
   });
 }
 
-/** What installing means for these agents and reviewers. */
 function screenNotes({ before, isMove }) {
   return (state) => {
     const { mode, lanes } = materializeConfig(state.config);
@@ -388,7 +387,6 @@ function laneHints(checks, config, file) {
   return lanes.length ? [`To change ${list(lanes)}, edit "lanes" in ${compact(file)} and rerun.`] : [];
 }
 
-/** What is about to be installed, in a few lines. */
 function summary({ hosts, config, readiness, plan, hostError, before }) {
   const { mode, lanes } = readiness;
   const names = mode === 'single' ? ['Reviewer'] : ['Lead', 'Challenger', 'Judge'];
@@ -522,7 +520,6 @@ export async function install(ui = createPrompt(), cwd = process.cwd()) {
   }
 }
 
-/** Take it off this computer again, after showing which files change. */
 export async function uninstall(ui = createPrompt()) {
   try {
     const plan = prepareUninstall(), hosts = hookedHosts(path.join(installDir(), 'scripts', 'debate.mjs'));

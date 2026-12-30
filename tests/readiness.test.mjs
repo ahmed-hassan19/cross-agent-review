@@ -20,7 +20,6 @@ const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: tr
 /** Asking a CLI for its saved model is not a review: it starts no turn. */
 const NEVER_CALLED = '#!/bin/sh\ncase "$*" in app-server*|*--no-session-persistence*|*/model*) exit 2 ;; esac\nprintf called > "$HOME/reviewer-called"\nexit 99\n';
 let home, repo, globalFile;
-/** Puts these programs on the doctor's PATH. */
 const addClis = scripts => makeFakeBin(home, scripts);
 
 beforeEach(() => {

@@ -98,12 +98,10 @@ function prepareArmEnv({ workDir, homeDir, spec }) {
     ensurePrivateDir(xdgDir);
     if (spec.config && Object.keys(spec.config).length) {
       const cfgDir = path.join(xdgDir, 'cross-agent-review');
-      ensurePrivateDir(cfgDir);
       writePrivateJson(path.join(cfgDir, 'config.json'), spec.config);
     }
     if (spec.delegateConfig && Object.keys(spec.delegateConfig).length) {
       const delDir = path.join(xdgDir, 'delegate-skills');
-      ensurePrivateDir(delDir);
       writePrivateJson(path.join(delDir, 'config.json'), spec.delegateConfig);
     }
     extraEnv.XDG_CONFIG_HOME = xdgDir;
@@ -113,11 +111,11 @@ function prepareArmEnv({ workDir, homeDir, spec }) {
 
 // ---------- stats helpers ----------
 
+const fmt = v => (v === null || v === undefined ? 'n/a' : String(v));
 function num(v) { return typeof v === 'number' && Number.isFinite(v); }
 function round2(v) { return num(v) ? Math.round(v * 100) / 100 : null; }
 function percentile(sorted, p) {
   if (!sorted.length) return null;
-  if (sorted.length === 1) return sorted[0];
   const idx = (sorted.length - 1) * p;
   const lo = Math.floor(idx);
   const hi = Math.ceil(idx);
@@ -380,7 +378,6 @@ export function resolvePlanAgentDirs(attemptDir, agents) {
       state.seenInitial = true;
       name = base;
     } else if (state.prevWasSessionFallback) {
-      state.prevWasSessionFallback = false;
       name = `${base}-fresh`;
     } else {
       state.failoverCount += 1;
@@ -396,6 +393,10 @@ export function resolvePlanAgentDirs(attemptDir, agents) {
 function planRoundUsage(run, roundNo, agent, reported) {
   if (agent.implementer !== 'codex' || !agent.resumedSession) return reported;
   return normalizeResumedCodexUsage(run, roundNo, agent.resumedSession, agent.cumulativeSessionUsage || reported).usage;
+}
+
+function recordedUsage(ag) {
+  return { usage: ag.usage || null, costUsd: num(ag.cost) ? ag.cost : null, partial: false, stepsStarted: null, stepsFinished: null };
 }
 
 function resolveCodeAttemptMetrics(runDirPath, attempt) {
@@ -417,9 +418,7 @@ function resolveCodeAttemptMetrics(runDirPath, attempt) {
       const candidate = path.join(bdir, ag.stage);
       if (fs.existsSync(candidate)) stageDir = candidate;
     }
-    const parsed = stageDir
-      ? parseRelayUsage(ag.implementer, stageDir)
-      : { usage: ag.usage || null, costUsd: num(ag.cost) ? ag.cost : null, partial: false, stepsStarted: null, stepsFinished: null };
+    const parsed = stageDir ? parseRelayUsage(ag.implementer, stageDir) : recordedUsage(ag);
     stageMetrics.push({
       attempt: attempt.attempt ?? null,
       stage: ag.stage,
@@ -520,7 +519,6 @@ function freezeCodeFixture({ home, outDir, entry }) {
   createOfflineBundle(repoPath, refs, assertInside(outDir, path.join(outDir, bundleRel)));
 
   const fixDir = assertInside(outDir, path.join(outDir, 'fixtures', id));
-  ensurePrivateDir(fixDir);
   const runWallSec = run.createdAt && run.finishedAt ? Math.round((Date.parse(run.finishedAt) - Date.parse(run.createdAt)) / 1000) : null;
   const fixtureDoc = {
     id, kind: 'code', runId: entry.runId, label: entry.label || id, tags: entry.tags || [],
@@ -598,7 +596,6 @@ function freezePlanFixture({ home, outDir, entry }) {
 
   for (const rd of reviewedRounds) {
     const roundSubdir = assertInside(fixDir, path.join(fixDir, 'rounds', `round-${rd.round}`));
-    ensurePrivateDir(roundSubdir);
     const srcPlan = path.join(runDirPath, rd.planPath || path.join(`round-${rd.round}`, 'plan.md'));
     const planText = fs.existsSync(srcPlan) ? fs.readFileSync(srcPlan, 'utf8') : '';
     writePrivateFile(path.join(roundSubdir, 'plan.md'), planText);
@@ -615,9 +612,7 @@ function freezePlanFixture({ home, outDir, entry }) {
       if (num(w)) { totalAttemptWall += w; hasWall = true; }
       const attemptDir = at.dir ? path.join(runDirPath, at.dir) : null;
       for (const { agent: ag, dir: relayDir } of resolvePlanAgentDirs(attemptDir, at.agents)) {
-        const parsed = relayDir && fs.existsSync(relayDir)
-          ? parseRelayUsage(ag.implementer, relayDir)
-          : { usage: ag.usage || null, costUsd: num(ag.cost) ? ag.cost : null, partial: false, stepsStarted: null, stepsFinished: null };
+        const parsed = relayDir && fs.existsSync(relayDir) ? parseRelayUsage(ag.implementer, relayDir) : recordedUsage(ag);
         agents.push({
           attempt: at.attempt ?? null, stage: ag.stage, implementer: ag.implementer ?? null,
           model: ag.servedModel ?? ag.model ?? null, seconds: num(ag.seconds) ? ag.seconds : null,
@@ -637,9 +632,7 @@ function freezePlanFixture({ home, outDir, entry }) {
       const jDir = jat.dir ? path.join(runDirPath, jat.dir) : null;
       for (const ag of jat.agents || []) {
         const relayDir = jDir ? path.join(jDir, 'relay') : null;
-        const parsed = relayDir && !ag.supersededByFailover && fs.existsSync(relayDir)
-          ? parseRelayUsage(ag.implementer, relayDir)
-          : { usage: ag.usage || null, costUsd: num(ag.cost) ? ag.cost : null, partial: false, stepsStarted: null, stepsFinished: null };
+        const parsed = relayDir && !ag.supersededByFailover && fs.existsSync(relayDir) ? parseRelayUsage(ag.implementer, relayDir) : recordedUsage(ag);
         agents.push({
           attempt: jat.attempt ?? null, stage: 'judge', implementer: ag.implementer ?? null,
           model: ag.servedModel ?? ag.model ?? null, seconds: num(ag.seconds) ? ag.seconds : null,
@@ -802,7 +795,6 @@ export function analyzeSuite(suiteDir) {
 }
 
 export function renderAnalysisMarkdown(analysis) {
-  const fmt = v => (v === null || v === undefined ? 'n/a' : String(v));
   const block = (title, c) => [
     `## ${title}`,
     '',
@@ -1039,7 +1031,6 @@ export function compareReplayResults({ baseline, variant }) {
 }
 
 export function renderComparisonMarkdown(comparison, { baselineName = 'baseline', variantName = 'variant' } = {}) {
-  const fmt = v => (v === null || v === undefined ? 'n/a' : String(v));
   const section = (title, c, fallback) => [
     `## ${title} (${baselineName} vs ${variantName})`,
     '',
@@ -1118,6 +1109,12 @@ function seedPriorPlanRun({ homeDir, seat, session, cwd, planFile, timeout, prio
   return runId;
 }
 
+function timedTrial(args, env) {
+  const started = Date.now();
+  const proc = spawnSync(process.execPath, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env });
+  return { proc, elapsedSec: round2((Date.now() - started) / 1000) };
+}
+
 function runCodeTrial({ suiteDir, item, spec, trialOut, timeout, cliPath }) {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'debate-replay-code-'));
   const homeDir = path.join(workDir, 'home');
@@ -1159,13 +1156,7 @@ function runCodeTrial({ suiteDir, item, spec, trialOut, timeout, cliPath }) {
       incArgs.push('--prev-tree', prevTree, '--prior-rounds', priorPath);
     }
     const args = [effectiveCli, 'review', '--local', '--repo-dir', checkoutDir, '--base', baseSha, '--out-dir', trialOut, '--timeout', timeout, ...incArgs, ...(spec.extraArgs || [])];
-    const started = Date.now();
-    const proc = spawnSync(process.execPath, args, {
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-      env,
-    });
-    const elapsedSec = round2((Date.now() - started) / 1000);
+    const { proc, elapsedSec } = timedTrial(args, env);
     const runLog = readJsonIfExists(path.join(trialOut, 'run.json'));
     const relayDirs = [];
     for (const [stage, st] of Object.entries(runLog?.stages || {})) {
@@ -1298,13 +1289,7 @@ function runPlanTrial({ suiteDir, item, spec, trialOut, timeout, cliPath }) {
     } else {
       args = [effectiveCli, 'plan', 'review', '--new', '--seat', seat, '--session', session, '--cwd', cwd, '--plan', planFile, '--timeout', timeout, ...(spec.extraArgs || [])];
     }
-    const started = Date.now();
-    const proc = spawnSync(process.execPath, args, {
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-      env,
-    });
-    const elapsedSec = round2((Date.now() - started) / 1000);
+    const { proc, elapsedSec } = timedTrial(args, env);
     let doc = null;
     try { doc = JSON.parse(proc.stdout || ''); } catch { doc = null; }
     const attemptDir = doc?.artifacts?.attemptDir;
@@ -1402,9 +1387,7 @@ function runChainedPlanTrajectory({ suiteDir, item, spec, trialOut, timeout, cli
       const args = i === 0
         ? [effectiveCli, 'plan', 'review', '--new', '--seat', seat, '--session', session, '--cwd', cwd, '--plan', planFile, '--timeout', timeout, ...(spec.extraArgs || [])]
         : [effectiveCli, 'plan', 'review', '--run', runId, '--plan', planFile, ...(spec.extraArgs || [])];
-      const started = Date.now();
-      const proc = spawnSync(process.execPath, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env });
-      const elapsedSec = round2((Date.now() - started) / 1000);
+      const { proc, elapsedSec } = timedTrial(args, env);
       let doc = null;
       try { doc = JSON.parse(proc.stdout || ''); } catch { doc = null; }
       if (i === 0 && doc?.runId) runId = doc.runId;

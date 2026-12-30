@@ -18,7 +18,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 
 import { run, text, log, withLogCapture } from './lib/shell.mjs';
-import { scanDiffForSecrets, secretKinds, hasSymlinkParent, loadLaneConfig, readSettings, reviewerWebAccess, sha256, codeReviewJudgeEnabled, cliCommand, newEventId, readJsonIfExists, shellQuote, withLock, OPTIONAL_CODE_FINAL_LANE } from './lib/common.mjs';
+import { parseBoolEnv, scanDiffForSecrets, secretKinds, hasSymlinkParent, loadLaneConfig, readSettings, reviewerWebAccess, sha256, codeReviewJudgeEnabled, cliCommand, newEventId, readJsonIfExists, shellQuote, withLock, OPTIONAL_CODE_FINAL_LANE } from './lib/common.mjs';
 import { isSameReviewer } from './lib/config.mjs';
 import { snapshotWorkingTree } from './lib/local.mjs';
 import { parseTarget, parseOrigin, projectPath, cloneUrl, fetchPR, alreadyReviewed, fetchSpec, postReview } from './lib/forge.mjs';
@@ -73,13 +73,15 @@ Exit codes: 0 posted/printed · 1 failure · 2 usage · 3 head already reviewed 
 
 // ============================================================ args
 
+const REVIEW_DEFAULTS = {
+  mainLane: 'review-main',
+  contested: 'post',
+  minConfidence: 0.5,
+  timeout: '30m',
+};
+
 function parseArgs(argv) {
-  const opts = {
-    mainLane: 'review-main',
-    contested: 'post',
-    minConfidence: 0.5,
-    timeout: '30m',
-  };
+  const opts = { ...REVIEW_DEFAULTS };
   const positional = [];
 
   for (let i = 0; i < argv.length; i++) {
@@ -315,11 +317,7 @@ export function resolveInlineMaxBytes(env = process.env) {
 
 /** Resolve whether uncached OpenCode stages receive inlined brief inputs (default false; 1/true re-enables OpenCode inlining). */
 export function inlineOpencodeEnabled(env = process.env) {
-  const raw = env?.DEBATE_INLINE_OPENCODE;
-  if (raw === undefined || raw === '') return false;
-  if (raw === '1' || raw === 'true') return true;
-  if (raw === '0' || raw === 'false') return false;
-  throw new Error(`DEBATE_INLINE_OPENCODE must be 1, 0, true, or false (got ${JSON.stringify(raw)})`);
+  return parseBoolEnv('DEBATE_INLINE_OPENCODE', env) ?? false;
 }
 
 /**
@@ -727,13 +725,7 @@ function confirmReview(opts) {
 }
 
 export async function runReview(rawOpts, { quiet = false } = {}) {
-  const opts = {
-    mainLane: 'review-main',
-    contested: 'post',
-    minConfidence: 0.5,
-    timeout: '30m',
-    ...rawOpts,
-  };
+  const opts = { ...REVIEW_DEFAULTS, ...rawOpts };
   const stderrLines = [];
   const execute = async () => {
     let target = null;
@@ -1201,18 +1193,16 @@ export async function runReview(rawOpts, { quiet = false } = {}) {
         output += `\n===== ${c.path}:${range} =====\n${c.body}\n`;
       }
       output += `\n(${kind}: nothing posted; artifacts in ${outDir})\n`;
-      if (!quiet) process.stdout.write(output);
     } else if (isSingleMode && toPost.length) {
       const id = newEventId();
       output = confirmationRequest({ id, pr, target, clone, findings: toPost, summary: finalDoc.summary, opts });
       refuseSecrets([output, body], toPost, { runLog, save, outDir });
       runLog.confirmation = { id, status: 'awaiting' };
       save();
-      if (!quiet) process.stdout.write(output);
     } else {
       output = postChecked(target, pr, { body, comments, findings: toPost }, { runLog, save, outDir });
-      if (!quiet) process.stdout.write(output);
     }
+    if (!quiet) process.stdout.write(output);
     return { exitCode: 0, outDir, runLog, stdout: output, stderr: stderrLines.join('') };
   } finally {
     if (opts.local) {

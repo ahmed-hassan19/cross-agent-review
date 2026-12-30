@@ -42,15 +42,7 @@ export function parsePlanSections(text) {
   const pushCurrent = () => {
     const body = canonicalBody(current.lines);
     if (current.level === 0 && !body) return;
-    sections.push({
-      id: current.id,
-      key: current.key,
-      heading: current.heading,
-      level: current.level,
-      startLine: current.startLine,
-      lines: [...current.lines],
-      body,
-    });
+    sections.push({ ...current, body });
   };
 
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {

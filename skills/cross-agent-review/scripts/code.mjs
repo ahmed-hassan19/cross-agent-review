@@ -15,7 +15,7 @@ import {
   resolveCwdArg, parseDuration, git, gitText, repoIdentity, headSha, emptyTreeSha, resolveCommit, treeOf, parentsOf, branchOf, isAncestor,
   commitsInRange as listCommits, porcelainStatus, hasUnmerged, hasHiddenIndexBits, dirtySubmodules,
   remoteContains, remotePushUrls, remoteIsMirror, pushCommand, deleteCommand, githubRepoFromUrl, candidateStateFor, scanDiffForSecrets, SEATS, CLI, cliCommand,
-  loadLaneConfig, readSettings, incrementalCodeReviewEnabled, codeReviewJudgeEnabled, spawnDetached, waitForStart, usageFromRelayDir, addUsage, emptyUsage, validateVerdictDoc, verdictDeclaresChange, missedDeclaresChange,
+  loadLaneConfig, readVerdictArgs, incrementalCodeReviewEnabled, codeReviewJudgeEnabled, spawnDetached, waitForStart, usageFromRelayDir, addUsage, emptyUsage, validateVerdictDoc, verdictDeclaresChange, missedDeclaresChange,
   orchestratorUsageFromTranscript, upsertStatsRow, appendAuditRow, statsRowFromRun, statsCommand, parseArgs,
   scopeWarning, withRepositoryScopeLock, gitCommonDir,
 } from './lib/common.mjs';
@@ -23,6 +23,7 @@ import { changedFiles, changeKind, isAgentInstructionPath } from './lib/change-k
 import {
   failReviewAttempt as failAttempt, failureDetails, needsUserDecision, validateResume, authorizeResume, recordSelfReview,
   requireFinishDecision, resolveReviewOverride, resolveFallbackChain, modelIdentity, orchestratorModel,
+  nextReviewAttempt, runningAttempt, recordInternalFailure,
   currentRound, currentAttempt, setAttemptPid, waitForReview,
 } from './lib/recovery.mjs';
 import { handOutRequests, hasNewRequests, nativeReceipt, nativeReviewers, nativeWarnings, openNative } from './lib/reviewers/native.mjs';
@@ -339,7 +340,6 @@ function beginCommand(flags) {
     if (!adoption.ok) { printJson({ ok: false, status: adoption.status, reason: adoption.reason, expectedParents: adoption.expectedParents ?? null, actualParents: adoption.actualParents ?? null, head }); return 0; }
     if (existing && existing.publications.some(p => adoption.commits.includes(p.commitSha))) { printJson({ ok: false, status: 'published', reason: 'a commit in the range is recorded as published in this worktree ledger', head }); return 0; }
     run = newCodeRun({ seat, sessionId, cwd, identity, baseSha: adoption.baseSha, branch, adopted: true, adoptionEvidence: flags.reason, commitsInRange: adoption.commitsInRange, candidateCommit: head, candidateTree: treeOf(root, head), timeout });
-    run.warnings.push(...(adoption.commitsInRange > 1 ? [`adopted ${adoption.commitsInRange} commits (${adoption.baseSha.slice(0, 7)}..HEAD); the whole range is reviewed`] : []));
   } else {
     if (flags.reason) throw usage('--reason is only used with --adopt');
     if (flags.base) {
@@ -417,15 +417,13 @@ export function codePreflight(home, run, { skipLanes = false } = {}) {
   const reviewers = [];
   if (!skipLanes) {
     let config;
-    let settings;
     try {
       config = loadLaneConfig(root);
-      settings = readSettings(home);
     } catch (e) { return { ok: false, status: 'lane_config', reason: e.message, warnings }; }
     for (const lane of Object.values(stageLanes(run, config))) {
       try {
         const selected = resolveReviewOverride(root, lane, { globalOnly: true, config });
-        reviewers.push(selected.reviewer, ...resolveFallbackChain(root, lane, { config, settings, primaryImplementer: selected.reviewer.implementer }));
+        reviewers.push(selected.reviewer, ...resolveFallbackChain(root, lane, { config, settings: config.settings, primaryImplementer: selected.reviewer.implementer }));
       } catch (e) { return { ok: false, status: 'lane_config', reason: e.message, warnings }; }
     }
   }
@@ -463,19 +461,7 @@ export function startCodeAttempt(home, runId, { retry = false, resume = null, pi
       run.laneOverrides = { ...run.laneOverrides, ...resume.overrides };
     }
     run.orchestratorModel = orchestratorModel(home, run);
-    const round = currentRound(run);
-    if (!round) throw usage('no open round');
-    const last = currentAttempt(round);
-    if (retry) {
-      if (run.status !== 'review_failed' || !last || last.status !== 'failed') throw usage(`run ${runId} has no failed attempt to retry`);
-      if (run.retryUsed) throw usage(`run ${runId} already used its single retry`);
-      run.retryUsed = true;
-    } else if (last && last.status === 'running') {
-      throw usage(`attempt ${last.attempt} of round ${round.round} is still running (pid ${last.pid})`);
-    } else if (run.status !== 'round_open') {
-      throw usage(`run ${runId} is ${run.status}`);
-    }
-    const attemptNo = round.attempts.length + 1;
+    const { round, attemptNo } = nextReviewAttempt(run, retry);
     const config = loadLaneConfig(run.cwd);
     const lanes = config.lanes;
     const reviewers = Object.fromEntries(Object.entries(stageLanes(run, config)).map(([stage, lane]) => {
@@ -572,11 +558,7 @@ function agentsFromBackend(backendDir, backendRun, attempt) {
 }
 export function ingestCodeReview(home, runId, roundNo, attemptNo, backendDir, { exitCode = null, seconds = null, stderrTail = '' } = {}) {
   return updateRun(home, runId, (run) => {
-    const round = run.rounds[roundNo - 1];
-    const attempt = round && round.attempts[attemptNo - 1];
-    if (!round || !attempt) throw usage(`unknown round ${roundNo} attempt ${attemptNo}`);
-    if (roundNo !== run.rounds.length || attemptNo !== round.attempts.length) throw usage(`stale update: round ${roundNo} attempt ${attemptNo} is not current`);
-    if (attempt.status !== 'running') throw usage(`attempt ${attemptNo} of round ${roundNo} is already ${attempt.status}`);
+    const { round, attempt } = runningAttempt(run, roundNo, attemptNo);
     const backendRun = readJsonIfExists(path.join(backendDir, 'run.json'));
     attempt.agents = agentsFromBackend(backendDir, backendRun, attempt).map(a => ({ ...a, sameModelAsOrchestrator: run.orchestratorModel && a.servedModel ? run.orchestratorModel === a.servedModel : null }));
     if (backendRun?.failovers?.length) {
@@ -658,7 +640,6 @@ export async function runCodeAttempt(home, runId, roundNo, attemptNo) {
       mainLane: lanes.main,
       debateLane: lanes.debate,
       finalLane: lanes.final,
-      globalLanesOnly: true,
       candidate: { judge: Boolean(lanes.final), singleReviewer: kind === 'code' ? null : kind },
       outDir: backendDir,
       reuseFrom: reusableAttempts(home, run, round, attemptNo),
@@ -698,12 +679,7 @@ export async function runCodeAttempt(home, runId, roundNo, attemptNo) {
     fs.writeFileSync(path.join(attemptDir, 'backend-stderr.txt'), stderr, { mode: 0o600 });
     return ingestCodeReview(home, runId, roundNo, attemptNo, backendDir, { exitCode, seconds, stderrTail: stderr.split('\n').slice(-20).join('\n') });
   } catch (e) {
-    return updateRun(home, runId, (cur) => {
-      const rd = cur.rounds[roundNo - 1];
-      const at = rd && rd.attempts[attemptNo - 1];
-      if (at && at.status === 'running') failAttempt(cur, rd, at, 'internal', e.message);
-      return cur;
-    });
+    return recordInternalFailure(home, runId, roundNo, attemptNo, e);
   } finally { native?.close(); }
 }
 export function waitForCodeRun(home, runId, maxWaitMs) {
@@ -719,17 +695,11 @@ async function reviewCommand(flags) {
   if (flags.resume) {
     validateResume(run, flags, home);
     flags.overrides = {};
-    if (flags.mainLane !== undefined) {
-      if (!flags.mainLane.trim()) throw usage('--main-lane requires a lane name');
-      flags.overrides.main = flags.mainLane;
-    }
-    if (flags.debateLane !== undefined) {
-      if (!flags.debateLane.trim()) throw usage('--debate-lane requires a lane name');
-      flags.overrides.debate = flags.debateLane;
-    }
-    if (flags.finalLane !== undefined) {
-      if (!flags.finalLane.trim()) throw usage('--final-lane requires a lane name');
-      flags.overrides.final = flags.finalLane;
+    for (const stage of ['main', 'debate', 'final']) {
+      const lane = flags[`${stage}Lane`];
+      if (lane === undefined) continue;
+      if (!lane.trim()) throw usage(`--${stage}-lane requires a lane name`);
+      flags.overrides[stage] = lane;
     }
     run.laneOverrides = { ...run.laneOverrides, ...flags.overrides };
     if (flags.overrides.final && !stageLanes(run, loadLaneConfig(run.code.worktreeRoot)).final) throw usage('--final-lane needs a second reviewer, and one reviewer is configured; add --debate-lane <lane>');
@@ -857,12 +827,7 @@ export function applyCodeVerdict(home, runId, roundNo, doc) {
 function verdictCommand(flags) {
   const home = debateHome();
   requireWritableHome(home);
-  const runId = validateRunId(flags.run);
-  const roundNo = Number(flags.round);
-  if (!Number.isInteger(roundNo) || roundNo < 1) throw usage('--round <n> is required');
-  if (!flags.verdicts) throw usage('--verdicts <file> is required');
-  let doc;
-  try { doc = JSON.parse(fs.readFileSync(path.resolve(flags.verdicts), 'utf8')); } catch (e) { throw usage(`cannot read verdict file: ${e.message}`); }
+  const { runId, roundNo, doc } = readVerdictArgs(flags);
   const run = applyCodeVerdict(home, runId, roundNo, doc);
   const round = run.rounds[roundNo - 1];
   printJson({ ok: true, runId, round: roundNo, next: round.next, stopReason: round.stopReason, changed: round.changed, agreed: round.agreed, agreementReason: round.agreementReason, unfixedBlockers: round.unfixedBlockers, candidateCommit: run.code.candidateCommit, reviewedCommit: run.code.reviewedCommit, changedAfterReview: run.code.candidateTree !== run.code.reviewedTree, runStatus: run.status, roundsUsed: run.rounds.length, maxRounds: MAX_ROUNDS });

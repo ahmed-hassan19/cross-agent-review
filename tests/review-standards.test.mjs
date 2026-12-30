@@ -3,21 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { AGENT_CONFIG, INSTRUCTION_FILES, quarantineInstructions, findStandards, writeStandards } from '../skills/cross-agent-review/scripts/review.mjs';
-import { commitAll, git, makeRepo, makeTmp } from './helpers/repo.mjs';
+import { commitFiles, git, makeRepo, makeTmp } from './helpers/repo.mjs';
 
 const SCRATCH = makeTmp('debate-standards-');
-for (const key of Object.keys(process.env)) if (key.startsWith('GIT_')) delete process.env[key];
 Object.assign(process.env, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' });
 test.after(() => fs.rmSync(SCRATCH, { recursive: true, force: true }));
-
-/** Write `files` (path to content) and commit them; returns the commit. */
-function commitFiles(dir, message, files) {
-  for (const [rel, content] of Object.entries(files)) {
-    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-    fs.writeFileSync(path.join(dir, rel), content);
-  }
-  return commitAll(dir, message);
-}
 
 /** A repo whose base commit has standards, and whose head rewrites and adds instruction files. */
 function repo(name) {
@@ -90,7 +80,6 @@ test('quarantine never deletes through a symlinked parent directory', () => {
   assert.ok(fs.existsSync(path.join(outside, 'AGENTS.md')), 'file outside the checkout must survive');
 });
 
-/** A repo with nested standards, and its base commit. */
 function nestedRepo(name) {
   const dir = makeRepo(path.join(SCRATCH, name));
   const base = commitFiles(dir, 'chore: base', {
