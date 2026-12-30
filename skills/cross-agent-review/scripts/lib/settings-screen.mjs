@@ -20,7 +20,7 @@ const SOLO = 'Solo reviewer';
 const NO = /^(n|no|cancel)$/, YES = /^(y|yes)$/;
 const plain = name => name.replace(' (experimental)', '');
 /** The end of a long path, so that the label it is in leaves room for the values. */
-const short = file => (file.length > 24 ? `…${file.slice(-23)}` : file);
+const short = file => (file.length > 19 ? `…${file.slice(-18)}` : file);
 const tilde = file => (file.startsWith(`${os.homedir()}/`) ? `~${file.slice(os.homedir().length)}` : file);
 
 /**
@@ -201,7 +201,7 @@ function allSettings(state) {
       toggle('web', 'Check facts online', config.options?.webLookup !== false, (current, on) => withOption(current, 'webLookup', on, true)),
       ...(apps ? [toggle('native', `Watch reviewers in ${apps}`, config.options?.nativeReviewers === true,
         (current, on) => ({ ...withOption(current, 'nativeReviewers', on, false), message: on ? NOT_ISOLATED : '' }))] : []),
-      ...(state.project ? [toggle('project', `Review ${short(tilde(state.project.path))}`, state.reviewProject, (current, on) => ({ ...current, reviewProject: on }))] : []),
+      ...(state.project ? [toggle('project', `Auto-review ${short(tilde(state.project.path))}`, state.reviewProject, (current, on) => ({ ...current, reviewProject: on }))] : []),
     ].map(row => ({ ...row, group: 'Everything else' })),
   ];
 }
