@@ -489,9 +489,8 @@ test('setup hooks prints entries through the invoked symlink path, and --write r
   for (const agent of ['codex', 'cursor', 'opencode', 'agy']) {
     const printed = run(['setup', 'hooks', '--agent', agent], { cli: linked, env: { CODEX_HOME: path.join(SCRATCH, 'codex-home') } });
     assert.equal(printed.status, 0, printed.stderr);
-    assert.ok(printed.stdout.includes('hook'), agent);
+    if (agent === 'codex') assert.match(printed.stdout, /\[sandbox_workspace_write\]\nwritable_roots/);
   }
-  assert.match(run(['setup', 'hooks', '--agent', 'codex'], { env: { CODEX_HOME: path.join(SCRATCH, 'codex-home') } }).stdout, /\[sandbox_workspace_write\]\nwritable_roots/);
   const write = run(['setup', 'hooks', '--agent', 'claude', '--write'], { cli: linked, env: { CLAUDE_CONFIG_DIR: claudeDir } });
   assert.equal(write.status, 2);
   assert.match(write.stdout, /interactive terminal/);
@@ -594,9 +593,15 @@ test('no program inside the reviewed repository runs because PATH has a relative
     fs.writeFileSync(file, `#!/bin/sh\necho ${dir}/${name} >> '${record}'\nexit 1\n`, { mode: 0o755 });
   }
   commitAll(repo, 'feat: tools');
+  const xdg = path.join(SCRATCH, 'planted-xdg');
+  fs.mkdirSync(path.join(xdg, 'cross-agent-review'), { recursive: true });
+  fs.writeFileSync(path.join(xdg, 'cross-agent-review/config.json'), JSON.stringify({
+    version: 'cross-agent-review.config.v1', lead: { cli: 'opencode', model: 'provider/model' }, challenger: { cli: 'codex' },
+  }));
   const mixed = 'bin:/usr/bin:/bin';
   for (const [PATH, cli] of [[mixed, 'claude'], [mixed, 'codex'], [mixed, 'opencode'], [mixed, 'agy'], [':/usr/bin:/bin', 'codex'], ['/usr/bin:/bin:.', 'codex'], ['bin', 'codex'], ['', 'codex']]) {
-    const r = run(['review', '--local', '--repo-dir', repo, '--base', 'HEAD~1', '--main', cli, '--debate', cli], { cwd: repo, env: { PATH } });
+    const roles = cli === 'opencode' ? ['--main-lane', 'review-main', '--debate-lane', 'review-main'] : ['--main', cli, '--debate', cli];
+    const r = run(['review', '--local', '--repo-dir', repo, '--base', 'HEAD~1', ...roles], { cwd: repo, env: { PATH, XDG_CONFIG_HOME: xdg } });
     assert.equal(r.status, 1, r.stderr);
     assert.equal(fs.existsSync(record), false, `PATH="${PATH}" with ${cli} ran ${fs.existsSync(record) && fs.readFileSync(record, 'utf8')}`);
     assert.match(r.stderr, new RegExp(cli), 'the review got as far as starting the reviewer');

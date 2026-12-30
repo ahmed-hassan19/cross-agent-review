@@ -19,6 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         node: [18, 22]
+        shard: [1/2, 2/2]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -31,8 +32,8 @@ jobs:
         shell: bash
         run: |
           shopt -s extglob
-          node --test tests/!(installer|package|upgrade).test.mjs
+          node --test --test-shard=${{ matrix.shard }} tests/!(installer|package|upgrade).test.mjs
       - if: matrix.node == 22
         run: npm ci --ignore-scripts
       - if: matrix.node == 22
-        run: npm test
+        run: node --test --test-shard=${{ matrix.shard }} tests/*.test.mjs
