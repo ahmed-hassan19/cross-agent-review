@@ -1,5 +1,7 @@
 <img src="docs/assets/hero.svg" width="960" alt="Cross-Agent Review. One model is not enough. AI coding agents check each other’s plans and code. Three rubber ducks show one review: the red Codex duck reviews and says a retry can charge twice, the yellow OpenCode duck challenges that and says it’s true and has no test, and the green Claude Code duck decides: it checks orders.py:142 and fixes it.">
 
+<p align="center"><a href="https://www.npmjs.com/package/cross-agent-review"><img src="https://img.shields.io/npm/d18m/cross-agent-review?style=for-the-badge&amp;logo=npm&amp;logoColor=white&amp;label=downloads&amp;labelColor=06404d&amp;color=ffc929" alt="npm downloads in the last 18 months"></a></p>
+
 <p align="center">Works with <b>Claude Code</b>, <b>Codex</b> and <b>OpenCode</b> in the terminal, and with Claude Code in <a href="docs/apps.md">T3 Code</a>. Cursor, Antigravity and Orca are experimental.</p>
 
 ```sh
