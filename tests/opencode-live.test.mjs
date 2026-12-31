@@ -3,6 +3,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { writeCrossDebateConfig } from './helpers/fake-cli.mjs';
@@ -48,20 +49,26 @@ test('an isolated OpenCode 2.x reviewer keeps only the configured plugins and le
   assert.equal(git(repo, 'status', '--porcelain'), '');
   assert.equal(git(repo, 'rev-parse', 'HEAD'), head);
 
-  // The tools a real OpenCode offers the model, and a shell call it makes anyway.
+  // The tools a real OpenCode offers the model, and a shell call and a page fetch it makes anyway.
+  // The fetch is made for real because OpenCode 2.7 has no webfetch tool: pages are fetched inside its execute tool.
+  const fetched = [];
+  const page = http.createServer((req, res) => { fetched.push(req.url); res.end('page'); });
+  await new Promise(resolve => page.listen(0, '127.0.0.1', resolve));
+  after(() => page.close());
   const offered = async (name, web) => {
     process.env.MOCK_PROVIDER_LOG = path.join(scratch, `${name}.jsonl`);
     process.env.MOCK_PROVIDER_SHELL = `touch ${path.join(scratch, name)}`;
+    process.env.MOCK_PROVIDER_FETCH = `http://127.0.0.1:${page.address().port}/${name}`;
     try {
       await dispatch({ role: 'main', who: { implementer: 'opencode', dials: { model: 'mock/reviewer' } }, brief: 'Review only.', cwd: repo, outDir: path.join(scratch, `out-${name}`), timeout: '3m', web });
-    } finally { delete process.env.MOCK_PROVIDER_LOG; delete process.env.MOCK_PROVIDER_SHELL; }
+    } finally { delete process.env.MOCK_PROVIDER_LOG; delete process.env.MOCK_PROVIDER_SHELL; delete process.env.MOCK_PROVIDER_FETCH; }
     const requests = fs.readFileSync(path.join(scratch, `${name}.jsonl`), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    return { tools: new Set(requests.flatMap(request => (request.tools ?? []).map(tool => tool.function.name))), ran: fs.existsSync(path.join(scratch, name)) };
+    return { tools: new Set(requests.flatMap(request => (request.tools ?? []).map(tool => tool.function.name))), ran: fs.existsSync(path.join(scratch, name)), fetched: fetched.includes(`/${name}`) };
   };
   const own = await offered('own-work', 'full');
-  assert.ok(own.tools.has('webfetch') && own.tools.has('shell') && own.ran, [...own.tools].join());
+  assert.ok(own.tools.has('shell') && own.ran && own.fetched, [...own.tools].join());
   const pull = await offered('pull-request', 'search');
-  assert.ok(pull.tools.has('read') && !['webfetch', 'shell', 'write', 'edit'].some(tool => pull.tools.has(tool)) && !pull.ran, [...pull.tools].join());
+  assert.ok(pull.tools.has('read') && !['webfetch', 'shell', 'write', 'edit'].some(tool => pull.tools.has(tool)) && !pull.ran && !pull.fetched, [...pull.tools].join());
 });
 
 test('OpenCode 2.x as a host: the generated plugin denies an unapproved push and blocks once on an unfinished review', { skip, timeout: 300_000 }, async () => {
